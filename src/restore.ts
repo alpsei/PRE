@@ -166,7 +166,8 @@ function renderPlan(p: RestorePlan) {
       el("div", "truncate", i.label),
       el("div", "truncate font-mono text-xs text-slate-500", i.target_path ? `→ ${i.target_path}` : i.problem ?? ""),
     );
-    li.append(body, el("span", "shrink-0 text-xs text-slate-400", `${formatBytes(i.original_bytes)} · ${formatCount(i.file_count)} files`));
+    const split = i.parts.length > 1 ? ` · ${i.parts.length} parts` : "";
+    li.append(body, el("span", "shrink-0 text-xs text-slate-400", `${formatBytes(i.original_bytes)} · ${formatCount(i.file_count)} files${split}`));
     if (i.existing_files > 0) li.append(riskBadge(`${formatCount(i.existing_files)} existing`));
     items.append(li);
   }

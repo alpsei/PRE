@@ -38,6 +38,21 @@ window.addEventListener("DOMContentLoaded", async () => {
     return;
   }
 
-  initApps();
-  await Promise.all([initStorage(), initBackup(), initRestore(selectTab)]);
+  // Each tab initializes independently: one failing (e.g. a drive that won't answer) must not
+  // stop the others from loading, and the failure is shown instead of being swallowed.
+  const inits: [string, () => Promise<void> | void][] = [
+    ["Applications", initApps],
+    ["Storage tree", initStorage],
+    ["Backup", initBackup],
+    ["Restore", () => initRestore(selectTab)],
+  ];
+  const results = await Promise.allSettled(inits.map(async ([, init]) => init()));
+  const failures = results.flatMap((r, i) =>
+    r.status === "rejected" ? [`${inits[i][0]}: ${r.reason}`] : [],
+  );
+  if (failures.length) {
+    const banner = $("#init-error");
+    banner.textContent = `Some parts failed to load. ${failures.join(" · ")}`;
+    banner.classList.remove("hidden");
+  }
 });

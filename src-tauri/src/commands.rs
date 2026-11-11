@@ -48,14 +48,16 @@ pub async fn analyze_directory(path: String, excludes: Option<Vec<String>>) -> R
     run_blocking(move || analyzer::analyze_directory(&path, &excludes.unwrap_or_default())).await
 }
 
+// Plain `fn` commands run on the main thread, so anything that touches drives or paths must be
+// `async` + `run_blocking`: a slow USB drive would otherwise freeze the whole window.
 #[tauri::command]
-pub fn list_user_folders() -> Vec<UserFolder> {
-    storage::user_folders()
+pub async fn list_user_folders() -> Result<Vec<UserFolder>, String> {
+    run_blocking(|| Ok(storage::user_folders())).await
 }
 
 #[tauri::command]
-pub fn list_drives() -> Vec<DriveInfo> {
-    storage::list_drives()
+pub async fn list_drives() -> Result<Vec<DriveInfo>, String> {
+    run_blocking(|| Ok(storage::list_drives())).await
 }
 
 #[tauri::command]
@@ -171,14 +173,21 @@ mod tests {
         assert!(node.file_count > 0);
 
         println!("\nUser folders:");
-        for f in list_user_folders() {
+        for f in tauri::async_runtime::block_on(list_user_folders()).unwrap() {
             println!("  {:<10} {} (exists: {})", f.label, f.path, f.exists);
         }
         println!("Drives:");
-        for d in list_drives() {
+        for d in tauri::async_runtime::block_on(list_drives()).unwrap() {
             println!(
-                "  {} {:?} {:?} free {} / {} system={}",
-                d.root, d.label, d.kind, d.free_bytes, d.total_bytes, d.is_system
+                "  {} {:?} {:?} free {} / {} system={} ready={} {}",
+                d.root,
+                d.label,
+                d.kind,
+                d.free_bytes,
+                d.total_bytes,
+                d.is_system,
+                d.ready,
+                d.note.as_deref().unwrap_or("")
             );
         }
     }

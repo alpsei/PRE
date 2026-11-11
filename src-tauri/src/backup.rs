@@ -109,6 +109,11 @@ pub fn build_plan(req: &BackupRequest) -> BackupPlan {
     let free_bytes = drive.as_ref().map_or(0, |d| d.free_bytes);
     match &drive {
         None => problems.push(format!("Destination drive {} is not available", req.target_root)),
+        Some(d) if !d.ready => problems.push(format!(
+            "Destination drive {} is not usable right now: {}",
+            d.root,
+            d.note.as_deref().unwrap_or("it did not respond")
+        )),
         Some(d) if d.is_system => problems.push(format!(
             "{} is the Windows system drive; it is erased when Windows is reinstalled",
             d.root
@@ -119,7 +124,20 @@ pub fn build_plan(req: &BackupRequest) -> BackupPlan {
             gib(required_bytes),
             gib(free_bytes)
         )),
-        Some(_) => {}
+        Some(d) => {
+            // Only a drive that passed every check above is worth a test write. Any file system
+            // is accepted; FAT-family volumes just get split blobs (no reformat needed).
+            if let Err(problem) = storage::check_writable(Path::new(&d.root)) {
+                problems.push(problem);
+            }
+            if storage::is_fat_family(d.filesystem.as_deref()) {
+                notes.push(format!(
+                    "{} is formatted as {}, which cannot hold files over 4 GB. Large backups are split into 2 GB parts (.part1, .part2, ...) automatically; no reformat is needed.",
+                    d.root,
+                    d.filesystem.as_deref().unwrap_or("FAT")
+                ));
+            }
+        }
     }
     if sources.is_empty() && reinstall_only.is_empty() {
         problems.push("Nothing is selected for backup".into());
@@ -144,6 +162,16 @@ pub fn run_backup(
     cancel: &AtomicBool,
     emit: &mut dyn FnMut(BackupProgress),
 ) -> Result<BackupResult, String> {
+    run_backup_with_part_size(req, compressor::PART_SIZE, cancel, emit)
+}
+
+/// [`run_backup`] with an explicit split size, so tests can exercise multi-part blobs cheaply.
+pub fn run_backup_with_part_size(
+    req: &BackupRequest,
+    part_size: u64,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(BackupProgress),
+) -> Result<BackupResult, String> {
     let plan = build_plan(req);
     if !plan.problems.is_empty() {
         return Err(plan.problems.join("\n"));
@@ -154,7 +182,7 @@ pub fn run_backup(
     let dir = backup_root.join(stamp);
     fs::create_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
 
-    let result = package(&plan, &dir, created_at, cancel, emit);
+    let result = package(&plan, &dir, created_at, part_size, cancel, emit);
     if result.is_err() {
         let _ = fs::remove_dir_all(&dir);
     }
@@ -165,6 +193,7 @@ fn package(
     plan: &BackupPlan,
     dir: &Path,
     created_at: String,
+    part_size: u64,
     cancel: &AtomicBool,
     emit: &mut dyn FnMut(BackupProgress),
 ) -> Result<BackupResult, String> {
@@ -198,6 +227,7 @@ fn package(
             Path::new(&source.path),
             &source.excludes,
             &dir.join(&blob_file),
+            part_size,
             cancel,
             &mut |bytes, files| {
                 progress.bytes_done += bytes;
@@ -221,6 +251,7 @@ fn package(
             original_size_bytes: stats.original_bytes,
             compressed_size_bytes: stats.compressed_bytes,
             file_count: stats.file_count,
+            blob_parts: stats.parts,
         };
         match source.kind {
             SourceKind::App => apps.push(ManifestApp {
@@ -251,7 +282,7 @@ fn package(
 
     progress.phase = BackupPhase::Finalizing;
     emit(progress.clone());
-    let manifest = BackupManifest {
+    let mut manifest = BackupManifest {
         manifest_version: MANIFEST_VERSION.into(),
         created_at,
         os: "Windows".into(),
@@ -260,6 +291,8 @@ fn package(
         custom_paths,
         skipped_files: skipped_files.clone(),
     };
+    // 1.1 only when some blob is split, so ordinary backups stay readable by 1.0 agents.
+    manifest.manifest_version = manifest.required_version().into();
     let manifest_path = manifest::write(dir, &manifest).map_err(|e| format!("cannot write manifest: {e}"))?;
 
     Ok(BackupResult {
@@ -454,7 +487,8 @@ mod tests {
             .chain(manifest.custom_paths.iter().map(|c| (&c.blob_file, c.stats.clone())))
         {
             let out = scratch.join(blob);
-            let files = compressor::extract_blob(&dir.join(blob), &out, true, &AtomicBool::new(false), &mut |_| {})
+            let parts = compressor::part_paths(&dir, blob, &source.blob_parts);
+            let files = compressor::extract_blob(&parts, &out, true, &AtomicBool::new(false), &mut |_| {})
                 .unwrap()
                 .files;
             let restored = analyzer::analyze_directory(&out.to_string_lossy(), &[]).unwrap();
@@ -473,6 +507,71 @@ mod tests {
         }
         fs::remove_dir_all(&dir).unwrap();
         let _ = fs::remove_dir(&plan.backup_root); // only succeeds if empty
+    }
+
+    #[test]
+    fn package_splits_large_sources_and_records_the_parts_in_the_manifest() {
+        let root = std::env::temp_dir().join(format!("pfa-package-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (big_dir, tiny_dir, out) = (root.join("big"), root.join("tiny"), root.join("out"));
+        for d in [&big_dir, &tiny_dir, &out] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let mut x = 88_172_645_463_325_252u64; // incompressible, so output size tracks input size
+        let data: Vec<u8> = (0..300_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect();
+        fs::write(big_dir.join("big.bin"), &data).unwrap();
+        fs::write(tiny_dir.join("note.txt"), b"hi").unwrap();
+
+        let mut big = source(SourceKind::Custom, big_dir.to_str().unwrap(), None);
+        big.label = "big".into();
+        let mut tiny = source(SourceKind::Custom, tiny_dir.to_str().unwrap(), None);
+        tiny.label = "tiny".into();
+        let plan = BackupPlan {
+            target_root: "E:\\".into(),
+            backup_root: out.to_string_lossy().into_owned(),
+            sources: vec![big, tiny],
+            reinstall_only: vec![],
+            required_bytes: 0,
+            free_bytes: 0,
+            problems: vec![],
+            notes: vec![],
+        };
+
+        let part_size = 32 * 1024;
+        let result =
+            package(&plan, &out, "2026-01-01T00:00:00Z".into(), part_size, &AtomicBool::new(false), &mut |_| {}).unwrap();
+
+        let m: BackupManifest = serde_json::from_slice(&fs::read(&result.manifest_path).unwrap()).unwrap();
+        assert_eq!(m.manifest_version, manifest::MANIFEST_VERSION_SPLIT);
+        let by_name = |n: &str| m.custom_paths.iter().find(|c| c.blob_file == n).unwrap();
+
+        let big = by_name("data_big.bin");
+        assert!(big.stats.blob_parts.len() >= 8, "{} parts", big.stats.blob_parts.len());
+        assert!(!out.join("data_big.bin").exists());
+        for (i, part) in big.stats.blob_parts.iter().enumerate() {
+            assert_eq!(part.file, format!("data_big.bin.part{}", i + 1));
+            assert_eq!(fs::metadata(out.join(&part.file)).unwrap().len(), part.size_bytes);
+            assert!(part.size_bytes <= part_size);
+        }
+        assert_eq!(big.stats.compressed_size_bytes, big.stats.blob_parts.iter().map(|p| p.size_bytes).sum::<u64>());
+
+        let tiny = by_name("data_tiny.bin");
+        assert!(tiny.stats.blob_parts.is_empty() && out.join("data_tiny.bin").is_file());
+        assert_eq!(result.blob_count, 2);
+
+        // The recorded parts are enough to get every byte back.
+        let restored = root.join("restored");
+        let parts = compressor::part_paths(&out, &big.blob_file, &big.stats.blob_parts);
+        compressor::extract_blob(&parts, &restored, true, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(fs::read(restored.join("big.bin")).unwrap(), data);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

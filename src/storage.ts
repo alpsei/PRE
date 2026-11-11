@@ -105,7 +105,11 @@ export async function initStorage() {
 
   const [folders, drives] = await Promise.all([listUserFolders(), listDrives()]);
   roots.folders = folders.filter((f) => f.exists).map((f) => newNode(f.path, f.label, null, 0));
-  roots.drives = drives.map((d) => newNode(d.root, d.label ? `${d.root} ${d.label}` : d.root, null, 0));
+  // Drives that did not answer in time can't be browsed (the walk would block); the Backup tab
+  // still lists them with the reason.
+  roots.drives = drives
+    .filter((d) => d.ready)
+    .map((d) => newNode(d.root, d.label ? `${d.root} ${d.label}` : d.root, null, 0));
   render();
   // User folders are measured up front so their warnings show without expanding anything.
   for (const n of roots.folders) {

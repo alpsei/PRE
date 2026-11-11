@@ -45,22 +45,40 @@ export function refreshBackup() {
   updateStart();
 }
 
+let loadingDrives = false;
+
 async function loadDrives() {
-  drives = await listDrives();
-  if (target && !drives.some((d) => d.root === target && !d.is_system)) target = null;
+  if (loadingDrives) return; // Refresh clicked again while a probe is still running
+  loadingDrives = true;
+  const button = $<HTMLButtonElement>("#refresh-drives");
+  button.disabled = true;
+  button.textContent = "Refreshing…";
+  try {
+    drives = await listDrives();
+    $("#drive-error").textContent = "";
+  } catch (err) {
+    drives = [];
+    $("#drive-error").textContent = `Could not list drives: ${err}`;
+  } finally {
+    loadingDrives = false;
+    button.disabled = false;
+    button.textContent = "Refresh";
+  }
+  if (target && !drives.some((d) => d.root === target && d.ready && !d.is_system)) target = null;
   renderDrives();
   updateStart();
 }
 
 function renderDrives() {
   const rows = drives.map((d) => {
+    const usable = d.ready && !d.is_system;
     const label = el("label", "flex items-center gap-3 px-4 py-3 text-sm");
-    label.classList.add(d.is_system ? "opacity-50" : "cursor-pointer");
+    label.classList.add(usable ? "cursor-pointer" : "opacity-50");
     const radio = el("input", "accent-sky-500");
     radio.type = "radio";
     radio.name = "target-drive";
     radio.checked = d.root === target;
-    radio.disabled = d.is_system;
+    radio.disabled = !usable;
     radio.addEventListener("change", () => {
       target = d.root;
       updateStart();
@@ -68,29 +86,35 @@ function renderDrives() {
 
     const name = el("div", "flex-1");
     name.append(el("div", "font-medium", `${d.root} ${d.label}`.trim()));
-    const detail = d.is_system
-      ? "Windows system drive: erased on reinstall, cannot be used"
-      : d.kind === "removable"
-        ? "External / removable drive"
-        : d.kind === "network"
-          ? "Network drive"
-          : "Fixed drive";
-    name.append(el("div", "text-xs text-slate-400", detail));
+    const kindText =
+      d.kind === "removable" ? "External / removable drive (USB)" : d.kind === "network" ? "Network drive" : "Fixed drive";
+    // FAT/FAT32 cannot hold files over 4 GB; the backend splits blobs into 2 GB parts, so no reformat.
+    const fat = d.filesystem !== null && /^fat(16|32)?$/i.test(d.filesystem);
+    const detail = !d.ready
+      ? (d.note ?? "Not ready")
+      : d.is_system
+        ? "Windows system drive: erased on reinstall, cannot be used"
+        : `${kindText}${d.filesystem ? ` · ${d.filesystem}` : ""}${fat ? " · large backups are split into 2 GB parts, no reformat needed" : ""}`;
+    name.append(el("div", d.ready ? "text-xs text-slate-400" : "text-xs text-amber-300", detail));
 
-    const used = d.total_bytes ? 1 - d.free_bytes / d.total_bytes : 0;
-    const bar = el("div", "h-1.5 w-32 overflow-hidden rounded bg-slate-800");
-    const fill = el("div", "h-full bg-sky-600");
-    fill.style.width = `${Math.round(used * 100)}%`;
-    bar.append(fill);
     const space = el("div", "text-right text-xs text-slate-400");
-    space.append(el("div", "", `${formatBytes(d.free_bytes)} free of ${formatBytes(d.total_bytes)}`), bar);
+    if (d.ready) {
+      const used = d.total_bytes ? 1 - d.free_bytes / d.total_bytes : 0;
+      const bar = el("div", "h-1.5 w-32 overflow-hidden rounded bg-slate-800");
+      const fill = el("div", "h-full bg-sky-600");
+      fill.style.width = `${Math.round(used * 100)}%`;
+      bar.append(fill);
+      space.append(el("div", "", `${formatBytes(d.free_bytes)} free of ${formatBytes(d.total_bytes)}`), bar);
+    }
 
     label.append(radio, name, space);
     const li = el("li");
     li.append(label);
     return li;
   });
-  $("#drive-list").replaceChildren(...rows);
+  $("#drive-list").replaceChildren(
+    ...(rows.length ? rows : [el("li", "px-4 py-3 text-sm text-slate-400", "No drives found. Plug one in and press Refresh.")]),
+  );
 }
 
 async function review() {

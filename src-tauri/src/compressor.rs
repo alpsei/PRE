@@ -9,6 +9,13 @@
 //! tag 0 = end of archive
 //! ```
 //! A single-file root is stored as one file entry with an empty path.
+//!
+//! **Splitting (ADL-0009):** FAT32 cannot hold a file of 4 GiB or more, so the compressed stream is
+//! written through a [`SplitWriter`] that starts a new file every [`PART_SIZE`] bytes:
+//! `app_x.bin.part1`, `app_x.bin.part2`, ... The parts are plain byte slices of one zstd frame, so
+//! reading them back in order through a [`PartsReader`] reproduces the original stream and the
+//! zstd content checksum still covers the whole blob. A blob that fits in one part is stored as a
+//! plain `app_x.bin`, exactly as before.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -17,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::analyzer;
+use crate::manifest::BlobPart;
 use crate::models::SkippedFile;
 
 const MAGIC: &[u8; 4] = b"PFAB";
@@ -31,26 +39,137 @@ const CHUNK: usize = 1 << 20;
 
 pub const CANCELLED: &str = "backup cancelled";
 
+/// Size at which a blob is split into a new part file: 2 GiB, half of FAT32's 4 GiB file limit.
+pub const PART_SIZE: u64 = 2 * 1024 * 1024 * 1024;
+
 #[derive(Debug, Default)]
 pub struct BlobStats {
     pub original_bytes: u64,
+    /// Total size of all part files.
     pub compressed_bytes: u64,
     pub file_count: u64,
     pub skipped: Vec<SkippedFile>,
+    /// Empty when the blob is a single `.bin` file; otherwise the `.partN` files in order.
+    pub parts: Vec<BlobPart>,
 }
 
-/// Packs `source` (directory or single file) into `blob_path`, applying `excludes` like the analyzer.
+/// `<blob>.part<n>` next to `blob_path` (`n` starts at 1).
+fn part_path(blob_path: &Path, n: usize) -> PathBuf {
+    let mut name = blob_path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".part{n}"));
+    blob_path.with_file_name(name)
+}
+
+/// Writes one byte stream across `<blob>.part1`, `.part2`, ... starting a new file whenever the
+/// current one holds `part_size` bytes. Parts are created lazily, so there is never an empty one.
+struct SplitWriter {
+    blob_path: PathBuf,
+    part_size: u64,
+    file: Option<File>,
+    written: u64,
+    closed: Vec<BlobPart>,
+}
+
+impl SplitWriter {
+    fn new(blob_path: &Path, part_size: u64) -> Self {
+        SplitWriter { blob_path: blob_path.to_path_buf(), part_size: part_size.max(1), file: None, written: 0, closed: Vec::new() }
+    }
+
+    fn open_next(&mut self) -> io::Result<()> {
+        let n = self.closed.len() + 1;
+        self.file = Some(File::create(part_path(&self.blob_path, n))?);
+        self.written = 0;
+        Ok(())
+    }
+
+    fn close_part(&mut self) -> io::Result<()> {
+        if let Some(file) = self.file.take() {
+            file.sync_all()?;
+            let n = self.closed.len() + 1;
+            let name = part_path(&self.blob_path, n).file_name().unwrap_or_default().to_string_lossy().into_owned();
+            self.closed.push(BlobPart { file: name, size_bytes: self.written });
+        }
+        Ok(())
+    }
+
+    /// Closes the last part and returns every part written, in order.
+    fn finish(mut self) -> io::Result<Vec<BlobPart>> {
+        self.close_part()?;
+        Ok(self.closed)
+    }
+}
+
+impl Write for SplitWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.file.is_some() && self.written >= self.part_size {
+            self.close_part()?;
+        }
+        if self.file.is_none() {
+            self.open_next()?;
+        }
+        let room = (self.part_size - self.written).min(buf.len() as u64) as usize;
+        let n = self.file.as_mut().expect("part is open").write(&buf[..room])?;
+        self.written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.as_mut().map_or(Ok(()), Write::flush)
+    }
+}
+
+/// Best-effort removal of `<blob>.part1`, `.part2`, ... (stops at the first one that is missing).
+fn remove_parts(blob_path: &Path) {
+    for n in 1.. {
+        if fs::remove_file(part_path(blob_path, n)).is_err() {
+            break;
+        }
+    }
+}
+
+/// Packs `source` (directory or single file) into the blob `blob_path`, applying `excludes` like the
+/// analyzer. The output is split into `<blob_path>.partN` files of at most `part_size` bytes; if it
+/// fits in one part it is stored as `blob_path` itself and `BlobStats::parts` is empty.
 /// Locked/unreadable files are recorded in `skipped` rather than failing the blob; write errors and
-/// cancellation (`ErrorKind::Interrupted`) abort it. `on_progress(bytes, files)` receives deltas.
+/// cancellation (`ErrorKind::Interrupted`) abort it, leaving no part files behind.
+/// `on_progress(bytes, files)` receives deltas.
 pub fn write_blob(
     source: &Path,
     excludes: &[String],
     blob_path: &Path,
+    part_size: u64,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> io::Result<BlobStats> {
+    let finished = write_parts(source, excludes, blob_path, part_size, cancel, on_progress).and_then(|mut stats| {
+        if stats.parts.len() == 1 {
+            // Small blobs keep the plain `.bin` name (and the 1.0 manifest shape).
+            fs::rename(part_path(blob_path, 1), blob_path)?;
+            stats.parts.clear();
+        }
+        Ok(stats)
+    });
+    if finished.is_err() {
+        remove_parts(blob_path);
+        let _ = fs::remove_file(blob_path);
+    }
+    finished
+}
+
+fn write_parts(
+    source: &Path,
+    excludes: &[String],
+    blob_path: &Path,
+    part_size: u64,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> io::Result<BlobStats> {
     let is_dir = fs::symlink_metadata(source)?.is_dir();
-    let mut enc = zstd::Encoder::new(BufWriter::new(File::create(blob_path)?), ZSTD_LEVEL)?;
+    let sink = BufWriter::with_capacity(CHUNK, SplitWriter::new(blob_path, part_size));
+    let mut enc = zstd::Encoder::new(sink, ZSTD_LEVEL)?;
     enc.include_checksum(true)?;
     enc.multithread(std::thread::available_parallelism().map_or(1, |n| n.get() as u32))?;
 
@@ -87,9 +206,10 @@ pub fn write_blob(
         write_file(&mut enc, source, "", &mut buf, &mut stats, cancel, on_progress)?;
     }
     enc.write_all(&[TAG_END])?;
-    enc.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?.sync_all()?;
+    let parts = enc.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?.finish()?;
 
-    stats.compressed_bytes = fs::metadata(blob_path)?.len();
+    stats.compressed_bytes = parts.iter().map(|p| p.size_bytes).sum();
+    stats.parts = parts;
     Ok(stats)
 }
 
@@ -103,39 +223,81 @@ pub struct ExtractStats {
     pub kept: u64,
 }
 
-/// Decodes the whole blob without writing anything: checks the zstd checksum, the archive
-/// structure and every entry path. With `dest`, also counts files that already exist there.
+/// The files that make up a blob, in stream order: the single file `dir/blob_file`, or
+/// `dir/<part.file>` for each part of a split blob.
+pub fn part_paths(dir: &Path, blob_file: &str, parts: &[BlobPart]) -> Vec<PathBuf> {
+    if parts.is_empty() {
+        vec![dir.join(blob_file)]
+    } else {
+        parts.iter().map(|p| dir.join(&p.file)).collect()
+    }
+}
+
+/// Reads several files as one continuous stream, opening each only when the previous one ends.
+struct PartsReader<'a> {
+    paths: &'a [PathBuf],
+    next: usize,
+    current: Option<File>,
+}
+
+impl Read for PartsReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.current.is_none() {
+                let Some(path) = self.paths.get(self.next) else {
+                    return Ok(0);
+                };
+                let file = File::open(path)
+                    .map_err(|e| io::Error::new(e.kind(), format!("cannot open {}: {e}", path.display())))?;
+                self.current = Some(file);
+                self.next += 1;
+            }
+            let n = self.current.as_mut().expect("part is open").read(buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            self.current = None; // this part is exhausted; continue with the next one
+        }
+    }
+}
+
+/// Decodes the whole blob (all of its `parts`, in order) without writing anything: checks the zstd
+/// checksum, the archive structure and every entry path. With `dest`, also counts files that
+/// already exist there.
 pub fn verify_blob(
-    blob_path: &Path,
+    parts: &[PathBuf],
     dest: Option<&Path>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64),
 ) -> io::Result<ExtractStats> {
-    process_blob(blob_path, dest, None, cancel, on_progress)
+    process_blob(parts, dest, None, cancel, on_progress)
 }
 
 /// Unpacks a blob into `dest` (a directory, or the target file path for single-file blobs).
 /// Each file is written to a temp name and renamed into place. The checksum is only known at
 /// the end of the stream, so callers must [`verify_blob`] first.
 pub fn extract_blob(
-    blob_path: &Path,
+    parts: &[PathBuf],
     dest: &Path,
     overwrite: bool,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64),
 ) -> io::Result<ExtractStats> {
-    process_blob(blob_path, Some(dest), Some(overwrite), cancel, on_progress)
+    process_blob(parts, Some(dest), Some(overwrite), cancel, on_progress)
 }
 
 /// `write`: `None` = read only, `Some(overwrite)` = extract.
 fn process_blob(
-    blob_path: &Path,
+    parts: &[PathBuf],
     dest: Option<&Path>,
     write: Option<bool>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64),
 ) -> io::Result<ExtractStats> {
-    let mut dec = zstd::Decoder::new(File::open(blob_path)?)?;
+    if parts.is_empty() {
+        return Err(invalid("blob has no files"));
+    }
+    let mut dec = zstd::Decoder::new(PartsReader { paths: parts, next: 0, current: None })?;
     let mut header = [0u8; 6];
     dec.read_exact(&mut header)?;
     if &header[..4] != MAGIC || header[4] != FORMAT_VERSION {
@@ -415,11 +577,36 @@ mod tests {
     }
 
     fn pack(source: &Path, excludes: &[String], blob: &Path) -> io::Result<BlobStats> {
-        write_blob(source, excludes, blob, &AtomicBool::new(false), &mut |_, _| {})
+        pack_split(source, excludes, blob, PART_SIZE)
+    }
+
+    fn pack_split(source: &Path, excludes: &[String], blob: &Path, part_size: u64) -> io::Result<BlobStats> {
+        write_blob(source, excludes, blob, part_size, &AtomicBool::new(false), &mut |_, _| {})
+    }
+
+    fn one(blob: &Path) -> Vec<PathBuf> {
+        vec![blob.to_path_buf()]
     }
 
     fn extract(blob: &Path, dest: &Path) -> io::Result<u64> {
-        extract_blob(blob, dest, true, &AtomicBool::new(false), &mut |_| {}).map(|s| s.files)
+        extract_blob(&one(blob), dest, true, &AtomicBool::new(false), &mut |_| {}).map(|s| s.files)
+    }
+
+    fn verify(parts: &[PathBuf]) -> io::Result<ExtractStats> {
+        verify_blob(parts, None, &AtomicBool::new(false), &mut |_| {})
+    }
+
+    /// Deterministic bytes that zstd cannot shrink, so compressed size tracks input size.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect()
     }
 
     #[test]
@@ -433,16 +620,16 @@ mod tests {
         let out = s.0.join("out");
         s.file("out/a.txt", b"newer local copy");
         let never = AtomicBool::new(false);
-        let check = verify_blob(&blob, Some(&out), &never, &mut |_| {}).unwrap();
+        let check = verify_blob(&one(&blob), Some(&out), &never, &mut |_| {}).unwrap();
         assert_eq!((check.files, check.existing), (2, 1));
         assert!(!out.join("b.txt").exists(), "verify must not write");
 
-        let stats = extract_blob(&blob, &out, false, &never, &mut |_| {}).unwrap();
+        let stats = extract_blob(&one(&blob), &out, false, &never, &mut |_| {}).unwrap();
         assert_eq!(stats.kept, 1);
         assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"newer local copy");
         assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"also from backup");
 
-        extract_blob(&blob, &out, true, &never, &mut |_| {}).unwrap();
+        extract_blob(&one(&blob), &out, true, &never, &mut |_| {}).unwrap();
         assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"from backup");
         let leftovers = fs::read_dir(&out).unwrap().filter(|e| {
             e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".pfa-partial")
@@ -502,7 +689,7 @@ mod tests {
         fs::write(&blob, enc.finish().unwrap()).unwrap();
 
         let out = s.0.join("out");
-        assert!(verify_blob(&blob, None, &AtomicBool::new(false), &mut |_| {}).is_err());
+        assert!(verify(&one(&blob)).is_err());
         assert!(extract(&blob, &out).is_err());
         assert!(!s.0.join("evil.txt").exists());
     }
@@ -517,15 +704,190 @@ mod tests {
         let mid = bytes.len() / 2;
         bytes[mid] ^= 0xFF;
         fs::write(&blob, bytes).unwrap();
-        assert!(verify_blob(&blob, None, &AtomicBool::new(false), &mut |_| {}).is_err());
+        assert!(verify(&one(&blob)).is_err());
     }
 
     #[test]
     fn cancellation_aborts() {
         let s = Scratch::new("cancel");
         s.file("src/a.txt", b"data");
-        let err = write_blob(&s.0.join("src"), &[], &s.0.join("c.bin"), &AtomicBool::new(true), &mut |_, _| {})
+        let err = write_blob(&s.0.join("src"), &[], &s.0.join("c.bin"), PART_SIZE, &AtomicBool::new(true), &mut |_, _| {})
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    }
+
+    // ---- split blobs (FAT32) ----------------------------------------------------------------
+
+    #[test]
+    fn the_split_threshold_is_two_gib_and_fits_fat32() {
+        assert_eq!(PART_SIZE, 2048 * 1024 * 1024);
+        assert!(PART_SIZE < 4 * 1024 * 1024 * 1024, "FAT32 files must stay under 4 GiB");
+    }
+
+    #[test]
+    fn small_blobs_keep_their_plain_bin_name() {
+        let s = Scratch::new("small");
+        s.file("src/a.txt", b"tiny");
+        let blob = s.0.join("app_x.bin");
+        let stats = pack(&s.0.join("src"), &[], &blob).unwrap();
+
+        assert!(stats.parts.is_empty(), "a blob that fits in one part is not described as split");
+        assert!(blob.is_file());
+        assert!(!part_path(&blob, 1).exists());
+        assert_eq!(stats.compressed_bytes, fs::metadata(&blob).unwrap().len());
+        assert_eq!(part_paths(&s.0, "app_x.bin", &stats.parts), [blob]);
+    }
+
+    #[test]
+    fn large_blobs_are_split_and_round_trip_byte_for_byte() {
+        let s = Scratch::new("split");
+        let big = noise(700_000);
+        s.file("src/big.bin", &big);
+        s.file("src/nested/small.txt", b"hello");
+        fs::create_dir_all(s.0.join("src/empty")).unwrap();
+        let blob = s.0.join("app_x.bin");
+        let part_size = 64 * 1024;
+
+        let stats = pack_split(&s.0.join("src"), &[], &blob, part_size).unwrap();
+
+        assert!(stats.parts.len() >= 10, "{} parts", stats.parts.len());
+        assert!(!blob.exists(), "a split blob has no plain .bin file");
+        let last = stats.parts.len() - 1;
+        for (i, part) in stats.parts.iter().enumerate() {
+            assert_eq!(part.file, format!("app_x.bin.part{}", i + 1));
+            let on_disk = fs::metadata(s.0.join(&part.file)).unwrap().len();
+            assert_eq!(on_disk, part.size_bytes);
+            assert!(part.size_bytes <= part_size);
+            if i < last {
+                assert_eq!(part.size_bytes, part_size, "every part but the last is full");
+            } else {
+                assert!(part.size_bytes > 0, "no empty trailing part");
+            }
+        }
+        assert_eq!(stats.compressed_bytes, stats.parts.iter().map(|p| p.size_bytes).sum::<u64>());
+        assert_eq!(fs::read_dir(&s.0).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("app_x")).count(), stats.parts.len());
+
+        let paths = part_paths(&s.0, "app_x.bin", &stats.parts);
+        let checked = verify(&paths).unwrap();
+        assert_eq!((checked.files, checked.bytes), (2, big.len() as u64 + 5));
+
+        let out = s.0.join("out");
+        let extracted = extract_blob(&paths, &out, true, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(extracted.files, 2);
+        assert_eq!(fs::read(out.join("big.bin")).unwrap(), big);
+        assert_eq!(fs::read(out.join("nested/small.txt")).unwrap(), b"hello");
+        assert!(out.join("empty").is_dir());
+    }
+
+    #[test]
+    fn split_writer_cuts_exactly_at_the_threshold() {
+        let s = Scratch::new("cuts");
+        let cases: [(usize, &[u64]); 6] =
+            [(0, &[]), (99, &[99]), (100, &[100]), (101, &[100, 1]), (250, &[100, 100, 50]), (300, &[100, 100, 100])];
+        for (len, expected) in cases {
+            let blob = s.0.join(format!("w{len}.bin"));
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let mut writer = SplitWriter::new(&blob, 100);
+            writer.write_all(&data).unwrap();
+            let parts = writer.finish().unwrap();
+
+            let sizes: Vec<u64> = parts.iter().map(|p| p.size_bytes).collect();
+            assert_eq!(sizes, expected, "{len} bytes");
+            let joined: Vec<u8> = parts.iter().flat_map(|p| fs::read(s.0.join(&p.file)).unwrap()).collect();
+            assert_eq!(joined, data, "parts concatenate back to the original stream ({len} bytes)");
+        }
+    }
+
+    #[test]
+    fn missing_truncated_or_reordered_parts_fail_verification() {
+        let s = Scratch::new("badparts");
+        s.file("src/big.bin", &noise(400_000));
+        let blob = s.0.join("app_x.bin");
+        let stats = pack_split(&s.0.join("src"), &[], &blob, 64 * 1024).unwrap();
+        let paths = part_paths(&s.0, "app_x.bin", &stats.parts);
+        assert!(paths.len() >= 4);
+        let original: Vec<Vec<u8>> = paths.iter().map(|p| fs::read(p).unwrap()).collect();
+        let restore = || paths.iter().zip(&original).for_each(|(p, b)| fs::write(p, b).unwrap());
+        verify(&paths).expect("intact parts verify");
+
+        fs::remove_file(&paths[1]).unwrap();
+        let err = verify(&paths).unwrap_err();
+        assert!(err.to_string().contains("app_x.bin.part2"), "{err}");
+        restore();
+
+        fs::write(&paths[2], &original[2][..original[2].len() / 2]).unwrap();
+        assert!(verify(&paths).is_err(), "a truncated part must not verify");
+        restore();
+
+        fs::write(&paths[0], &original[1]).unwrap();
+        fs::write(&paths[1], &original[0]).unwrap();
+        assert!(verify(&paths).is_err(), "swapped parts must not verify");
+        restore();
+
+        let last = paths.len() - 1;
+        assert!(verify(&paths[..last]).is_err(), "a backup missing its last part must not verify");
+        verify(&paths).expect("restored parts verify again");
+    }
+
+    fn files_named(dir: &Path, prefix: &str) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(prefix))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_write_failing_after_some_parts_removes_those_parts() {
+        let s = Scratch::new("cleanup");
+        s.file("src/big.bin", &noise(500_000));
+        let blob = s.0.join("x.bin");
+        // Part 3 cannot be created (a directory sits at that name), as if the disk filled up or
+        // the stick was pulled after two parts had been written.
+        fs::create_dir(part_path(&blob, 3)).unwrap();
+
+        let err = pack_split(&s.0.join("src"), &[], &blob, 64 * 1024).unwrap_err();
+        assert_ne!(err.kind(), io::ErrorKind::Interrupted, "{err}");
+
+        // Parts 1 and 2 were really written and are now gone; only the obstacle we put there remains.
+        assert_eq!(files_named(&s.0, "x.bin"), ["x.bin.part3"]);
+        assert!(part_path(&blob, 3).is_dir());
+        assert!(!blob.exists());
+    }
+
+    #[test]
+    fn cancelling_between_chunks_aborts_cleanly() {
+        let s = Scratch::new("cancelchunks");
+        // Larger than one 1 MiB read chunk, so a cancellation check runs after the first chunk.
+        s.file("src/big.bin", &noise(2 * CHUNK + 5000));
+        let blob = s.0.join("x.bin");
+        let cancel = AtomicBool::new(false);
+        let err = write_blob(&s.0.join("src"), &[], &blob, 64 * 1024, &cancel, &mut |bytes, _| {
+            if bytes > 0 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(files_named(&s.0, "x.bin").is_empty(), "{:?}", files_named(&s.0, "x.bin"));
+    }
+
+    #[test]
+    fn remove_parts_stops_at_the_first_gap() {
+        let s = Scratch::new("removeparts");
+        let blob = s.0.join("x.bin");
+        for n in [1, 2, 3, 5] {
+            fs::write(part_path(&blob, n), b"x").unwrap();
+        }
+        remove_parts(&blob);
+        assert!(!part_path(&blob, 1).exists() && !part_path(&blob, 3).exists());
+        assert!(part_path(&blob, 5).exists());
+    }
+
+    #[test]
+    fn an_empty_part_list_is_rejected() {
+        assert!(verify(&[]).is_err());
     }
 }

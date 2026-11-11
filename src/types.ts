@@ -51,7 +51,7 @@ export interface UserFolder {
   exists: boolean;
 }
 
-export type DriveKind = "fixed" | "removable" | "network";
+export type DriveKind = "fixed" | "removable" | "network" | "unknown";
 
 export interface DriveInfo {
   root: string;
@@ -59,7 +59,12 @@ export interface DriveInfo {
   kind: DriveKind;
   total_bytes: number;
   free_bytes: number;
+  /** `NTFS`, `FAT32`, `exFAT`, ...; any of them is a valid destination. */
+  filesystem: string | null;
   is_system: boolean;
+  /** False when the drive is mounted but could not be read in time (no media, busy, disconnecting). */
+  ready: boolean;
+  note: string | null;
 }
 
 export interface SkippedFile {
@@ -154,6 +159,11 @@ export interface RestoreRequest {
   sandbox_root: string | null;
 }
 
+export interface BlobPart {
+  file: string;
+  size_bytes: number;
+}
+
 export interface RestoreItem {
   kind: "app" | "custom";
   label: string;
@@ -161,6 +171,8 @@ export interface RestoreItem {
   target_path: string;
   file_count: number;
   original_bytes: number;
+  /** Files of a split blob, in order; empty for a single blob file. */
+  parts: BlobPart[];
   verified: boolean;
   existing_files: number;
   problem: string | null;

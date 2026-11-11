@@ -39,6 +39,7 @@ PRE is a lightweight Windows desktop agent built with **Rust + Tauri v2**. Befor
 
 ### 📦 High-speed zstd packaging with verified integrity
 - Each selected app profile or folder becomes one `.bin` blob: a single **zstd** frame (level 3, multithreaded) with a built-in **content checksum**.
+- **FAT32 USB sticks work as-is, with no reformat.** FAT32 cannot store a file of 4 GB or more, so any blob that grows past **2 GB** is split automatically into `app_x.bin.part1`, `app_x.bin.part2`, … Restore reassembles the parts transparently, and the checksum still covers the whole blob. The destination is checked with a real test write, so a write-protected stick is caught before the backup starts.
 - Restore decodes every blob fully **before** touching the system: checksum, archive structure, every entry path, and file/byte counts against the manifest.
 - Round trips are tested to be **byte-identical**, both on synthetic data and on real profiles (`.gitconfig`, OBS Studio, project folders).
 
@@ -241,8 +242,19 @@ E:\PostFormatBackup\
 }
 ```
 
+### Split blobs (manifest 1.1)
+A blob larger than 2 GB is stored as ordered `<blob_file>.part1`, `.part2`, … (the plain `.bin` file does not exist). The manifest entry then lists them, and restore checks that every part is present with the recorded size before decoding anything:
+```jsonc
+"blob_file": "data_documents.bin",
+"blob_parts": [
+  { "file": "data_documents.bin.part1", "size_bytes": 2147483648 },
+  { "file": "data_documents.bin.part2", "size_bytes": 912345678 }
+]
+```
+`manifest_version` is `"1.1"` only when a backup contains a split blob; otherwise it stays `"1.0"`. When copying a backup, copy **all** parts.
+
 ### `.bin` blobs (PFAB v1)
-One zstd frame with a content checksum, wrapping a minimal archive:
+One zstd frame with a content checksum, wrapping a minimal archive (stored as one file, or cut into 2 GB parts):
 ```
 "PFAB" | version u8 | root kind u8 (1 = directory, 2 = single file)
 entry*: tag u8 | path_len u32 LE | path (UTF-8, '/'-separated, relative)

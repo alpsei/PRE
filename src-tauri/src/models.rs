@@ -84,6 +84,8 @@ pub enum DriveKind {
     Fixed,
     Removable,
     Network,
+    /// Never answered the probe, so its type is unknown.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,8 +96,14 @@ pub struct DriveInfo {
     pub kind: DriveKind,
     pub total_bytes: u64,
     pub free_bytes: u64,
+    /// `NTFS`, `FAT32`, `exFAT`, ...; `None` if it could not be read. Any of them is a valid target.
+    pub filesystem: Option<String>,
     /// Hosts Windows; never a valid backup target.
     pub is_system: bool,
+    /// False when the drive is mounted but could not be read in time (no media, busy, disconnecting).
+    /// Not-ready drives are listed so they don't silently vanish, but cannot be used.
+    pub ready: bool,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,6 +253,8 @@ pub struct RestoreItem {
     pub target_path: String,
     pub file_count: u64,
     pub original_bytes: u64,
+    /// Files of a split blob, in order; empty for a single `blob_file`.
+    pub parts: Vec<crate::manifest::BlobPart>,
     /// Blob decoded fully, checksum matched and counts agree with the manifest.
     pub verified: bool,
     /// Files that already exist at the target.

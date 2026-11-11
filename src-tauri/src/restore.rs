@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::backup::{BACKUP_DIR_NAME, is_within};
 use crate::compressor::{self, CANCELLED};
-use crate::manifest::{BackupManifest, BlobSummary, MANIFEST_FILE, MANIFEST_VERSION};
+use crate::manifest::{BackupManifest, BlobPart, BlobSummary, MANIFEST_FILE, SUPPORTED_VERSIONS};
 use crate::models::{
     BackupSummary, DetectedBackups, DriveKind, InstallResult, InstallStatus, ItemResult, ItemStatus, PlannedInstall,
     RestoreItem, RestoreItemKind, RestorePhase, RestorePlan, RestoreProgress, RestoreReport, RestoreRequest,
@@ -65,12 +65,21 @@ impl Installer for Winget {
 /// Finds backups on local drives plus the one this process was launched with (if any).
 pub fn detect_backups() -> DetectedBackups {
     let launch = launch_backup_dir();
-    let mut dirs = Vec::new();
-    for drive in storage::list_drives() {
-        if !matches!(drive.kind, DriveKind::Network) {
-            collect_backup_dirs(&Path::new(&drive.root).join(BACKUP_DIR_NAME), &mut dirs);
-        }
-    }
+    // Each drive is searched on its own bounded thread, so a stalled USB drive costs at most
+    // the timeout and never hides the backups on the other drives.
+    let searches = storage::list_drives()
+        .into_iter()
+        .filter(|d| d.ready && !matches!(d.kind, DriveKind::Network))
+        .map(|d| {
+            let root = Path::new(&d.root).join(BACKUP_DIR_NAME);
+            Box::new(move || {
+                let mut found = Vec::new();
+                collect_backup_dirs(&root, &mut found);
+                found
+            }) as Box<dyn FnOnce() -> Vec<PathBuf> + Send>
+        })
+        .collect();
+    let mut dirs: Vec<PathBuf> = storage::run_bounded(searches, storage::PROBE_TIMEOUT).into_iter().flatten().flatten().collect();
     dirs.extend(launch.clone());
     let mut seen = HashSet::new();
     dirs.retain(|d| seen.insert(d.to_string_lossy().to_lowercase()));
@@ -151,8 +160,12 @@ fn load_manifest(dir: &Path) -> Result<BackupManifest, String> {
     let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let manifest: BackupManifest =
         serde_json::from_slice(&bytes).map_err(|e| format!("{} is not a valid manifest: {e}", path.display()))?;
-    if manifest.manifest_version != MANIFEST_VERSION {
-        return Err(format!("unsupported manifest version {}", manifest.manifest_version));
+    if !SUPPORTED_VERSIONS.contains(&manifest.manifest_version.as_str()) {
+        return Err(format!(
+            "unsupported manifest version {} (this agent reads {}); update the agent",
+            manifest.manifest_version,
+            SUPPORTED_VERSIONS.join(", ")
+        ));
     }
     Ok(manifest)
 }
@@ -211,9 +224,15 @@ pub fn plan_restore(
         if item.problem.is_some() {
             continue;
         }
+        // Cheap checks first: a blob whose files are missing or cut short (a partial copy to or from
+        // a USB stick) is reported by name instead of as an opaque decode failure.
+        if let Some(problem) = check_blob_files(&dir, &item.blob_file, &item.parts) {
+            item.problem = Some(problem);
+            continue;
+        }
         let mut last_emit = Instant::now();
         let checked = compressor::verify_blob(
-            &dir.join(&item.blob_file),
+            &compressor::part_paths(&dir, &item.blob_file, &item.parts),
             Some(Path::new(&item.target_path)),
             cancel,
             &mut |n| {
@@ -336,7 +355,7 @@ pub fn run_restore(
         emit(progress.clone());
         let mut last_emit = Instant::now();
         let extracted = compressor::extract_blob(
-            &dir.join(&item.blob_file),
+            &compressor::part_paths(&dir, &item.blob_file, &item.parts),
             Path::new(&item.target_path),
             req.overwrite_existing,
             cancel,
@@ -421,6 +440,7 @@ fn new_item(
         if !is_plain_blob_name(blob_file) {
             return Err(format!("invalid blob file name {blob_file:?}"));
         }
+        validate_parts(blob_file, &stats.blob_parts)?;
         Ok(match sandbox {
             Some(root) => sandbox_path(root, &t),
             None => t,
@@ -437,10 +457,58 @@ fn new_item(
         target_path,
         file_count: stats.file_count,
         original_bytes: stats.original_size_bytes,
+        parts: stats.blob_parts.clone(),
         verified: false,
         existing_files: 0,
         problem,
     }
+}
+
+/// A split blob's files must be exactly `<blob_file>.part1`, `.part2`, ... in order. Anything else
+/// (other names, gaps, paths) is rejected, which also keeps manifest-supplied names inside the
+/// backup folder.
+fn validate_parts(blob_file: &str, parts: &[BlobPart]) -> Result<(), String> {
+    for (i, part) in parts.iter().enumerate() {
+        let expected = format!("{blob_file}.part{}", i + 1);
+        if part.file != expected {
+            return Err(format!("unexpected blob part {:?}, expected {expected:?}", part.file));
+        }
+    }
+    Ok(())
+}
+
+/// Checks that every file of the blob exists and (for split blobs) has the recorded size.
+/// Returns a description of the first problem.
+fn check_blob_files(dir: &Path, blob_file: &str, parts: &[BlobPart]) -> Option<String> {
+    if parts.is_empty() {
+        return match fs::metadata(dir.join(blob_file)) {
+            Ok(m) if m.is_file() => None,
+            Ok(_) => Some(format!("{blob_file} is not a file")),
+            Err(e) => Some(format!("blob file {blob_file} is missing or unreadable: {e}")),
+        };
+    }
+    for part in parts {
+        match fs::metadata(dir.join(&part.file)) {
+            Ok(m) if m.is_file() && m.len() == part.size_bytes => {}
+            Ok(m) if m.is_file() => {
+                return Some(format!(
+                    "{} is {} bytes but the manifest records {}: the copy is incomplete",
+                    part.file,
+                    m.len(),
+                    part.size_bytes
+                ));
+            }
+            Ok(_) => return Some(format!("{} is not a file", part.file)),
+            Err(e) => {
+                return Some(format!(
+                    "part {} of {blob_file} is missing ({e}); copy all {} parts of this blob",
+                    part.file,
+                    parts.len()
+                ));
+            }
+        }
+    }
+    None
 }
 
 // ---- Path rules -------------------------------------------------------------
@@ -583,7 +651,7 @@ fn last_meaningful_line(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{self, ManifestApp, ManifestCustomPath};
+    use crate::manifest::{self, MANIFEST_VERSION, MANIFEST_VERSION_SPLIT, ManifestApp, ManifestCustomPath};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
@@ -664,6 +732,11 @@ mod tests {
     /// A realistic backup: a multi-path app, a single-file profile, a reinstall-only app,
     /// an unmapped app and a custom folder recorded under a different (old) user profile.
     fn build_backup(s: &Scratch) -> Fixture {
+        build_backup_with(s, compressor::PART_SIZE)
+    }
+
+    /// Same backup, but every blob is split into `part_size`-byte parts (manifest 1.1 when any split).
+    fn build_backup_with(s: &Scratch, part_size: u64) -> Fixture {
         let noise: Vec<u8> = (0..1_500_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
         s.file("src/profile/settings.json", b"{\"editor.fontSize\": 14}");
         s.file("src/profile/snippets/rust.json", b"{}");
@@ -678,11 +751,12 @@ mod tests {
         fs::create_dir_all(&backup).unwrap();
         let never = AtomicBool::new(false);
         let pack = |src: &str, blob: &str| {
-            let st = compressor::write_blob(&s.path(src), &[], &backup.join(blob), &never, &mut |_, _| {}).unwrap();
+            let st = compressor::write_blob(&s.path(src), &[], &backup.join(blob), part_size, &never, &mut |_, _| {}).unwrap();
             BlobSummary {
                 original_size_bytes: st.original_bytes,
                 compressed_size_bytes: st.compressed_bytes,
                 file_count: st.file_count,
+                blob_parts: st.parts,
             }
         };
         let app = |id: Option<&str>, name: &str, path: Option<&str>, blob: Option<&str>, stats: BlobSummary| ManifestApp {
@@ -694,7 +768,7 @@ mod tests {
             excludes: vec![],
             stats,
         };
-        let manifest = BackupManifest {
+        let mut manifest = BackupManifest {
             manifest_version: MANIFEST_VERSION.into(),
             created_at: "2026-11-11T00:00:00Z".into(),
             os: "Windows".into(),
@@ -713,6 +787,7 @@ mod tests {
             }],
             skipped_files: vec![],
         };
+        manifest.manifest_version = manifest.required_version().into();
         manifest::write(&backup, &manifest).unwrap();
         Fixture {
             backup,
@@ -879,6 +954,105 @@ mod tests {
         );
     }
 
+    fn read_manifest(f: &Fixture) -> BackupManifest {
+        serde_json::from_slice(&fs::read(f.backup.join(MANIFEST_FILE)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn ordinary_backups_stay_manifest_1_0_with_plain_bin_files() {
+        let s = Scratch::new("plain");
+        let f = build_backup(&s);
+        assert_eq!(read_manifest(&f).manifest_version, MANIFEST_VERSION);
+        assert!(!fs::read_to_string(f.backup.join(MANIFEST_FILE)).unwrap().contains("blob_parts"));
+        assert!(f.backup.join("data_dataset.bin").is_file());
+    }
+
+    #[test]
+    fn split_backup_restores_byte_for_byte_like_an_unsplit_one() {
+        let s = Scratch::new("splitrestore");
+        let f = build_backup_with(&s, 4096);
+
+        // Manifest 1.1; the big blob exists only as ordered parts, tiny ones stay plain `.bin`.
+        let m = read_manifest(&f);
+        assert_eq!(m.manifest_version, MANIFEST_VERSION_SPLIT);
+        let parts = &m.custom_paths[0].stats.blob_parts;
+        assert!(parts.len() > 1, "{} parts", parts.len());
+        assert!(!f.backup.join("data_dataset.bin").exists());
+        assert!(parts.iter().all(|p| f.backup.join(&p.file).metadata().unwrap().len() == p.size_bytes && p.size_bytes <= 4096));
+        assert!(m.apps[2].stats.blob_parts.is_empty() && f.backup.join("app_git.bin").is_file());
+
+        let sandbox = s.path("sandbox");
+        let installer = FakeInstaller::working();
+        let plan = plan_restore(&request(&f, &sandbox, true), &installer, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+        assert!(plan.items.iter().all(|i| i.verified));
+        assert_eq!(plan.items.last().unwrap().parts.len(), parts.len());
+
+        let report = restore(&request(&f, &sandbox, false), &installer).unwrap();
+        assert!(report.items.iter().all(|i| i.status == ItemStatus::Restored), "{:#?}", report.items);
+
+        assert_eq!(tree(&sandboxed(&sandbox, CODE_TEMPLATE)), tree(&f.profile_src));
+        assert_eq!(fs::read(sandboxed(&sandbox, GIT_TEMPLATE)).unwrap(), fs::read(&f.gitconfig).unwrap());
+        let profile = std::env::var("USERPROFILE").unwrap();
+        let dataset = sandbox_path(&sandbox, &Path::new(&profile).join(r"Desktop\dataset"));
+        assert_eq!(tree(&dataset), tree(&f.data_src));
+    }
+
+    #[test]
+    fn a_missing_part_blocks_the_whole_restore_and_names_the_file() {
+        let s = Scratch::new("missingpart");
+        let f = build_backup_with(&s, 4096);
+        fs::remove_file(f.backup.join("data_dataset.bin.part2")).unwrap();
+
+        let sandbox = s.path("sandbox");
+        let installer = FakeInstaller::working();
+        let err = restore(&request(&f, &sandbox, false), &installer).unwrap_err();
+        assert!(err.contains("nothing was changed") && err.contains("data_dataset.bin.part2") && err.contains("missing"), "{err}");
+        assert!(installer.calls.borrow().is_empty(), "no app may be installed");
+        assert!(!sandbox.exists(), "no file may be written");
+    }
+
+    #[test]
+    fn a_truncated_part_is_reported_with_its_sizes() {
+        let s = Scratch::new("truncpart");
+        let f = build_backup_with(&s, 4096);
+        let part = f.backup.join("data_dataset.bin.part1");
+        let bytes = fs::read(&part).unwrap();
+        fs::write(&part, &bytes[..bytes.len() - 100]).unwrap(); // a copy cut short, e.g. a pulled USB stick
+
+        let err = restore(&request(&f, &s.path("sandbox"), false), &FakeInstaller::working()).unwrap_err();
+        assert!(err.contains("data_dataset.bin.part1") && err.contains("incomplete"), "{err}");
+        assert!(err.contains(&(bytes.len() - 100).to_string()) && err.contains(&bytes.len().to_string()), "{err}");
+    }
+
+    #[test]
+    fn part_names_from_the_manifest_must_follow_the_pattern() {
+        let s = Scratch::new("partnames");
+        let f = build_backup_with(&s, 4096);
+        let mut m = read_manifest(&f);
+        let parts = &mut m.custom_paths[0].stats.blob_parts;
+        parts[0].file = r"..\..\evil.bin".into();
+        parts.swap(1, 2); // out-of-order parts are rejected too
+        manifest::write(&f.backup, &m).unwrap();
+
+        let plan = plan_restore(&request(&f, &s.path("sandbox"), false), &FakeInstaller::working(), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(plan.problems.iter().any(|p| p.contains("unexpected blob part")), "{:?}", plan.problems);
+        assert!(plan.items.iter().all(|i| i.label == OLD_DATASET || i.verified));
+        assert!(!plan.items.last().unwrap().verified);
+    }
+
+    #[test]
+    fn unknown_manifest_versions_are_refused_clearly() {
+        let s = Scratch::new("version");
+        let f = build_backup(&s);
+        let mut m = read_manifest(&f);
+        m.manifest_version = "9.9".into();
+        manifest::write(&f.backup, &m).unwrap();
+
+        let err = restore(&request(&f, &s.path("sandbox"), false), &FakeInstaller::working()).unwrap_err();
+        assert!(err.contains("unsupported manifest version 9.9") && err.contains("1.0, 1.1"), "{err}");
+    }
+
     #[test]
     fn winget_exit_codes_are_classified() {
         assert_eq!(classify_winget(Some(0), "Successfully installed").0, InstallStatus::Installed);
@@ -926,9 +1100,16 @@ mod tests {
             apps: apps.map(|name| AppSelection { name: name.into(), version: None }).into(),
             custom_paths: vec![docs.to_string_lossy().into_owned()],
         };
-        let result = backup::run_backup(&req, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        // `PFA_E2E_PART_SIZE=16384` forces multi-part blobs on a real drive.
+        let part_size = std::env::var("PFA_E2E_PART_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(compressor::PART_SIZE);
+        let result =
+            backup::run_backup_with_part_size(&req, part_size, &AtomicBool::new(false), &mut |_| {}).unwrap();
         println!("backup: {} blobs, {} files, {} -> {} bytes, {} skipped",
             result.blob_count, result.file_count, result.original_bytes, result.compressed_bytes, result.skipped_files.len());
+        let written = load_manifest(Path::new(&result.backup_dir)).unwrap();
+        let part_counts: Vec<usize> = written.apps.iter().map(|a| &a.stats).chain(written.custom_paths.iter().map(|c| &c.stats)).map(|s| s.blob_parts.len()).collect();
+        println!("manifest {} part counts per blob {:?}; files on disk: {:?}", written.manifest_version, part_counts,
+            fs::read_dir(&result.backup_dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>());
 
         let detected = detect_backups();
         assert!(detected.backups.iter().any(|b| b.backup_dir.eq_ignore_ascii_case(&result.backup_dir)));
@@ -993,6 +1174,26 @@ mod tests {
 
         fs::remove_dir_all(&result.backup_dir).unwrap();
         let _ = fs::remove_dir(Path::new(&result.backup_dir).parent().unwrap());
+    }
+
+    /// Verifies (fully decodes, writes nothing) an existing backup, e.g. one made by an older agent:
+    /// `PFA_VERIFY_DIR=D:\PostFormatBackup\20261111-154522 cargo test host_verify_backup -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads the backup in PFA_VERIFY_DIR"]
+    fn host_verify_backup() {
+        let dir = std::env::var("PFA_VERIFY_DIR").expect("set PFA_VERIFY_DIR to a backup folder");
+        let req = RestoreRequest {
+            backup_dir: dir,
+            install_apps: false,
+            overwrite_existing: true,
+            dry_run: true,
+            sandbox_root: Some(std::env::temp_dir().join("pfa-verify-only").to_string_lossy().into_owned()),
+        };
+        let manifest = load_manifest(&resolve_backup_path(Path::new(&req.backup_dir)).unwrap()).unwrap();
+        let plan = plan_restore(&req, &FakeInstaller::working(), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        println!("manifest {}; {} blobs verified: {:?}", manifest.manifest_version, plan.items.len(), plan.items.iter().map(|i| i.verified).collect::<Vec<_>>());
+        assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+        assert!(plan.items.iter().all(|i| i.verified));
     }
 
     /// `cargo test host_winget_version -- --ignored --nocapture` (read-only).

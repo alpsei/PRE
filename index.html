@@ -22,6 +22,8 @@
         <button data-tab="restore" role="tab">Restore</button>
       </nav>
 
+      <div id="init-error" class="hidden border-b border-red-500/40 bg-red-500/10 px-6 py-2 text-sm text-red-200"></div>
+
       <div id="restore-banner" class="hidden">
         <div class="flex items-center justify-between gap-4 border-b border-sky-500/40 bg-sky-500/10 px-6 py-2 text-sm text-sky-200">
           <span id="restore-banner-text"></span>
@@ -94,6 +96,7 @@
               <h2 class="text-sm font-semibold text-slate-300">Destination drive</h2>
               <button id="refresh-drives" class="text-xs text-sky-400 hover:underline">Refresh</button>
             </div>
+            <p id="drive-error" class="mb-2 text-xs text-red-400 empty:hidden"></p>
             <ul id="drive-list" class="divide-y divide-slate-800 rounded border border-slate-800"></ul>
             <p class="mt-2 text-xs text-slate-500">
               A clean Windows install can delete every partition on the system disk. An external drive is the safest

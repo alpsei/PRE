@@ -10,7 +10,12 @@ use serde::{Deserialize, Serialize};
 use crate::models::SkippedFile;
 
 pub const MANIFEST_FILE: &str = "backup_manifest.json";
+/// Written when every blob is a single file (readable by any agent).
 pub const MANIFEST_VERSION: &str = "1.0";
+/// Written when at least one blob is split into `.partN` files (FAT32 targets, ADL-0009).
+/// An agent that only knows 1.0 refuses it instead of failing on a missing `.bin` file.
+pub const MANIFEST_VERSION_SPLIT: &str = "1.1";
+pub const SUPPORTED_VERSIONS: &[&str] = &[MANIFEST_VERSION, MANIFEST_VERSION_SPLIT];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupManifest {
@@ -52,6 +57,14 @@ pub struct ManifestCustomPath {
     pub stats: BlobSummary,
 }
 
+/// One `<blob_file>.partN` file of a split blob.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobPart {
+    pub file: String,
+    /// Checked before extraction, so a truncated copy to the USB stick is caught up front.
+    pub size_bytes: u64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BlobSummary {
     #[serde(default)]
@@ -60,6 +73,22 @@ pub struct BlobSummary {
     pub compressed_size_bytes: u64,
     #[serde(default)]
     pub file_count: u64,
+    /// Empty: the blob is the single file `blob_file`. Otherwise the blob is these files,
+    /// in order, `<blob_file>.part1`, `.part2`, ... (`blob_file` itself does not exist).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blob_parts: Vec<BlobPart>,
+}
+
+impl BackupManifest {
+    pub fn uses_split_blobs(&self) -> bool {
+        let stats = self.apps.iter().map(|a| &a.stats).chain(self.custom_paths.iter().map(|c| &c.stats));
+        stats.into_iter().any(|s| !s.blob_parts.is_empty())
+    }
+
+    /// Lowest manifest version that can describe this backup.
+    pub fn required_version(&self) -> &'static str {
+        if self.uses_split_blobs() { MANIFEST_VERSION_SPLIT } else { MANIFEST_VERSION }
+    }
 }
 
 /// Writes the manifest via a temp file + rename, so a crash never leaves a half-written manifest.
@@ -128,7 +157,7 @@ mod tests {
                 config_path: Some(r"%APPDATA%\Code\User".into()),
                 blob_file: Some("app_vscode.bin".into()),
                 excludes: vec![],
-                stats: BlobSummary { original_size_bytes: 10, compressed_size_bytes: 4, file_count: 1 },
+                stats: BlobSummary { original_size_bytes: 10, compressed_size_bytes: 4, file_count: 1, ..Default::default() },
             }],
             custom_paths: vec![ManifestCustomPath {
                 original_path: r"C:\Users\x\Desktop\dataset".into(),
@@ -143,7 +172,49 @@ mod tests {
         assert_eq!(json["apps"][0]["original_size_bytes"], 10);
         assert_eq!(json["custom_paths"][0]["blob_file"], "data_dataset.bin");
 
+        // Single-file blobs keep the exact 1.0 shape: no `blob_parts` key at all.
+        assert!(json["apps"][0].get("blob_parts").is_none());
+        assert_eq!(manifest.required_version(), MANIFEST_VERSION);
+
         let back: BackupManifest = serde_json::from_value(json).unwrap();
         assert_eq!(back.apps[0].stats.compressed_size_bytes, 4);
+    }
+
+    #[test]
+    fn split_blobs_are_described_and_bump_the_version() {
+        let mut m = BackupManifest {
+            manifest_version: MANIFEST_VERSION.into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            os: "Windows".into(),
+            user_profile: None,
+            apps: vec![],
+            custom_paths: vec![ManifestCustomPath {
+                original_path: r"C:\data".into(),
+                blob_file: "data_data.bin".into(),
+                stats: BlobSummary {
+                    compressed_size_bytes: 3,
+                    blob_parts: vec![
+                        BlobPart { file: "data_data.bin.part1".into(), size_bytes: 2 },
+                        BlobPart { file: "data_data.bin.part2".into(), size_bytes: 1 },
+                    ],
+                    ..Default::default()
+                },
+            }],
+            skipped_files: vec![],
+        };
+        assert!(m.uses_split_blobs());
+        assert_eq!(m.required_version(), MANIFEST_VERSION_SPLIT);
+
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(json["custom_paths"][0]["blob_parts"][1]["file"], "data_data.bin.part2");
+        assert_eq!(json["custom_paths"][0]["blob_parts"][0]["size_bytes"], 2);
+
+        // A 1.0 manifest (no `blob_parts` key) still loads, as a single-file blob.
+        m.custom_paths[0].stats.blob_parts.clear();
+        let old = serde_json::to_string(&m).unwrap();
+        assert!(!old.contains("blob_parts"));
+        let back: BackupManifest = serde_json::from_str(&old).unwrap();
+        assert!(back.custom_paths[0].stats.blob_parts.is_empty());
+        assert!(!back.uses_split_blobs());
     }
 }

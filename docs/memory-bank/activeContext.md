@@ -7,6 +7,49 @@
 ## History
 - Phase 1+2 committed as `285f0d0`; Phase 3 as `27edd44`.
 
+## Feature: FAT32 destinations via split blobs (after Phase 4)
+- **Why:** FAT32 USB sticks cannot hold a file of 4 GiB or more, and the user does not want to reformat them.
+- **What:**
+  - `compressor.rs`: `SplitWriter` cuts the compressed stream every `PART_SIZE` = 2 GiB into `<blob>.part1`, `.part2`, ... A blob that fits in one part stays a plain `.bin`. `PartsReader` chains the parts for verify and extract. `write_blob` takes a part size and removes its parts on failure or cancel. `verify_blob` / `extract_blob` now take the list of part paths (`part_paths`).
+  - `manifest.rs`: `BlobSummary.blob_parts` (`BlobPart { file, size_bytes }`), written only for split blobs. Manifest version `1.1` when any blob is split, else `1.0`; both are accepted on read.
+  - `restore.rs`: validates part names and checks that each part exists with the recorded size before decoding (a partial copy is reported by file name); chains parts for verify and extract.
+  - Drive check: reads the file system name, runs a bounded test write on the destination (`storage::check_writable`), and adds a note for FAT-family volumes. File system type never affects readiness. `PROBE_TIMEOUT` raised 4 s → 10 s so slow-to-wake USB drives are not flagged.
+  - UI: drives show their file system and a FAT32 note; the restore plan shows part counts.
+- **Verification:**
+  - `cargo check --all-targets` clean; `cargo test`: 56 passed. New tests cover:
+    - split boundaries (exact multiples, off-by-one, empty)
+    - a multi-part round trip byte for byte
+    - missing, truncated, swapped and dropped parts
+    - cleanup after a write fails after two parts, and after a cancel
+    - manifest 1.0 vs 1.1 and unknown versions
+    - tampered part names
+    - a backup and full restore through manifest 1.1
+    - FAT32/exFAT/NTFS all ready, the write check, and a drive that never answers
+  - Real drive: backup to `D:\` with `PFA_E2E_PART_SIZE=16384` produced `app_obs_studio.bin.part1/.part2` plus plain `.bin` files and a `1.1` manifest; the restore was identical to the live sources, and the test cleaned up after itself.
+  - Backward compatibility: the old `1.0` backup made earlier (`D:\PostFormatBackup\20261111-154522`) verifies completely with the new code (`host_verify_backup`).
+- **Not tested:** a real FAT32 volume. This machine has no FAT32 drive, and creating one needs admin rights, so the 4 GiB limit itself was not hit on real hardware. The split logic is covered by tests with small part sizes. Please try a FAT32 stick with a backup larger than 4 GB.
+- FAT16/FAT12 volumes (2 GiB file limit) are noted as FAT but a 2 GiB part is 1 byte over their limit; these are very rare and not handled.
+- Not yet committed.
+
+## Hotfix: UI freeze with USB drives (after Phase 4)
+- **Symptom:** the window froze after pressing Refresh, and kept freezing at launch. Windows logged `Application Hang` (event 1002) for `PostFormatAgent.exe`, which means the Rust main thread was blocked, not the page's JS.
+- **Cause:** `list_drives` and `list_user_folders` were plain `fn` commands, which Tauri runs **on the main thread**. `list_drives` calls `GetDiskFreeSpaceExW` / `GetVolumeInformationW` on every drive, and a USB drive that is busy, not ready or half-removed can block those for a long time. The frontend calls it at startup and on Refresh, so the freeze repeated on every launch while the drive was attached. (Folder scans were already on `spawn_blocking`; they were not the cause.)
+- **Also found:** removable drives were enumerated, but a drive whose size query failed was silently dropped (`?`), so a not-ready USB "disappeared".
+- **Fix:**
+  - Both commands are now `async` + `run_blocking`.
+  - `storage::run_bounded` runs each drive probe (and each shell-folder `is_dir`) on its own thread with a 4 s deadline. A stuck thread is abandoned, never awaited.
+  - Drives that fail or time out are listed with `ready: false` and a note (`DriveKind::Unknown` if the type could not be read). They are disabled in the UI, rejected by `build_plan`, and skipped by `detect_backups` and the storage tree.
+  - `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)` at startup, so Windows can't block on "no disk in the drive" dialogs.
+  - `detect_backups` searches each drive on a bounded thread.
+  - Frontend: Refresh is disabled while running and shows errors; each tab initializes independently (`Promise.allSettled`) and shows an error banner instead of leaving a half-loaded UI.
+- **Verification:**
+  - `cargo check --all-targets` clean; `cargo test`: 36 passed, including a simulated drive that hangs for 30 s (list returns in well under 1 s, other drives intact) and a probe that panics.
+  - `npm run build` passes.
+  - `npm run tauri dev`: launches clean. 20 rapid Refresh clicks, then a full walk of C: (~1.6M files, still running after 20 s), with 0 of 126 samples reported as not responding. The tab bar stayed usable throughout.
+- **Not reproduced:** no USB drive was attached during testing, so the real stuck-drive case was only simulated. Please retest with the USB that froze it.
+- Nothing is persisted by the frontend (no localStorage), so there was no saved state to reset at startup.
+- Not yet committed.
+
 ## Completed (Phase 4)
 ### Backend
 - `restore.rs`:

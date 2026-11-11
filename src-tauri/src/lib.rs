@@ -10,6 +10,7 @@ mod storage;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    storage::suppress_drive_dialogs();
     tauri::Builder::default()
         .manage(commands::JobState::default())
         .invoke_handler(tauri::generate_handler![

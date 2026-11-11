@@ -2,6 +2,7 @@ import { initApps } from "./apps";
 import { initBackup, refreshBackup } from "./backup";
 import { $ } from "./dom";
 import { getAgentInfo } from "./ipc";
+import { initRestore } from "./restore";
 import { initStorage } from "./storage";
 
 const ACTIVE_TAB = ["border-sky-500", "text-slate-100"];
@@ -19,6 +20,7 @@ function selectTab(name: string) {
     panel.classList.toggle("hidden", panel.dataset.panel !== name);
   });
   if (name === "backup") refreshBackup();
+  if (name === "restore") $("#restore-banner").classList.add("hidden");
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
@@ -37,5 +39,5 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
 
   initApps();
-  await Promise.all([initStorage(), initBackup()]);
+  await Promise.all([initStorage(), initBackup(), initRestore(selectTab)]);
 });

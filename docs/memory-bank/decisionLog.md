@@ -34,3 +34,19 @@
   - On error or cancel, only the timestamped folder created by that run is removed.
   - The manifest keeps the original keys and adds `version`, `excludes`, size stats and `skipped_files`. `config_path` and `blob_file` may be `null` (reinstall-only apps).
 - **Rationale:** No new crates. The checksum detects corrupted blobs at restore time. The system-drive and failsafe checks protect against the main ways to lose data: writing the backup onto the disk being formatted, or leaving large folders behind. Partial or locked files never silently corrupt a blob.
+
+## [ADL-0007] Restore Engine & Standalone Execution
+- **Decision:**
+  - **Verify first:** restore is two-phase. A full verification pass (checksum, structure, paths, counts) must pass for *every* blob before any install or write; one bad blob blocks everything.
+  - **Install, then extract:** apps are installed before extraction, once per winget id, with `--exact --source winget` added to the requested silent/accept flags.
+  - **Installer abstraction:** installs go through an `Installer` trait so tests use a fake.
+  - **Manifest-driven paths are constrained:** profile-env templates only; system folders are refused.
+  - **Profile remap:** custom paths are moved to the new user profile using the new manifest field `user_profile`.
+  - **Atomic writes:** per-file temp file + rename.
+  - **Sandbox mode:** redirects all writes for mock or test restores.
+  - **Standalone copy:** after each backup the agent copies itself to `<drive>\PostFormatBackup\PostFormatAgent.exe`. On launch it auto-detects the backup next to it and opens Restore.
+  - **One job at a time:** a single `JobState` serializes backup, verify and restore, and `cancel_job` cancels whichever is running.
+- **Rationale:**
+  - A manifest or blob on an external drive could be damaged or tampered with, so nothing is trusted until verified, and paths are confined to per-user locations.
+  - Installing first lets restored settings win over installer defaults.
+  - Carrying the agent with the backup means the user needs nothing else after a clean install. The release exe is ~5 MB, and WebView2 ships with Windows 11.

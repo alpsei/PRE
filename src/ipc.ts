@@ -7,9 +7,14 @@ import type {
   BackupProgress,
   BackupRequest,
   BackupResult,
+  DetectedBackups,
   DirectoryNode,
   DriveInfo,
   InstalledApp,
+  RestorePlan,
+  RestoreProgress,
+  RestoreReport,
+  RestoreRequest,
   RiskThresholds,
   UserFolder,
 } from "./types";
@@ -34,7 +39,19 @@ export const planBackup = (request: BackupRequest) =>
 export const startBackup = (request: BackupRequest) =>
   invoke<BackupResult>("start_backup", { request });
 
-export const cancelBackup = () => invoke<void>("cancel_backup");
+/** Cancels the running backup, verification or restore. */
+export const cancelJob = () => invoke<void>("cancel_job");
 
 export const onBackupProgress = (handler: (p: BackupProgress) => void) =>
   listen<BackupProgress>("backup-progress", (e) => handler(e.payload));
+
+export const detectBackups = () => invoke<DetectedBackups>("detect_backups");
+
+export const verifyRestore = (request: RestoreRequest) =>
+  invoke<RestorePlan>("verify_restore", { request });
+
+export const startRestore = (request: RestoreRequest) =>
+  invoke<RestoreReport>("start_restore", { request });
+
+export const onRestoreProgress = (handler: (p: RestoreProgress) => void) =>
+  listen<RestoreProgress>("restore-progress", (e) => handler(e.payload));

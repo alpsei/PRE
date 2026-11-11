@@ -126,4 +126,98 @@ export interface BackupResult {
   original_bytes: number;
   compressed_bytes: number;
   skipped_files: SkippedFile[];
+  agent_path: string | null;
+}
+
+// ---- Restore ----
+
+export interface BackupSummary {
+  backup_dir: string;
+  created_at: string | null;
+  app_count: number;
+  data_count: number;
+  original_bytes: number;
+  compressed_bytes: number;
+  error: string | null;
+}
+
+export interface DetectedBackups {
+  launch_backup: string | null;
+  backups: BackupSummary[];
+}
+
+export interface RestoreRequest {
+  backup_dir: string;
+  install_apps: boolean;
+  overwrite_existing: boolean;
+  dry_run: boolean;
+  sandbox_root: string | null;
+}
+
+export interface RestoreItem {
+  kind: "app" | "custom";
+  label: string;
+  blob_file: string;
+  target_path: string;
+  file_count: number;
+  original_bytes: number;
+  verified: boolean;
+  existing_files: number;
+  problem: string | null;
+}
+
+export interface PlannedInstall {
+  id: string;
+  names: string[];
+}
+
+export interface RestorePlan {
+  backup_dir: string;
+  created_at: string;
+  items: RestoreItem[];
+  installs: PlannedInstall[];
+  manual_apps: string[];
+  winget_version: string | null;
+  problems: string[];
+}
+
+export type InstallStatus =
+  | "installed"
+  | "already_installed"
+  | "reboot_required"
+  | "not_found"
+  | "failed"
+  | "planned"
+  | "skipped";
+
+export interface InstallResult {
+  id: string;
+  name: string;
+  status: InstallStatus;
+  detail: string;
+}
+
+export interface ItemResult {
+  label: string;
+  target_path: string;
+  status: "restored" | "planned" | "failed";
+  files_written: number;
+  files_kept: number;
+  detail: string;
+}
+
+export interface RestoreReport {
+  dry_run: boolean;
+  installs: InstallResult[];
+  items: ItemResult[];
+  manual_apps: string[];
+}
+
+export interface RestoreProgress {
+  phase: "verifying" | "installing" | "extracting";
+  step: number;
+  total_steps: number;
+  label: string;
+  bytes_done: number;
+  bytes_total: number;
 }

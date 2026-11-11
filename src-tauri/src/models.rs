@@ -192,4 +192,146 @@ pub struct BackupResult {
     pub compressed_bytes: u64,
     /// Files that were locked/unreadable or changed while being read.
     pub skipped_files: Vec<SkippedFile>,
+    /// Standalone copy of the agent next to the backups, for running after the format.
+    pub agent_path: Option<String>,
+}
+
+// ---- Restore ---------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupSummary {
+    pub backup_dir: String,
+    pub created_at: Option<String>,
+    pub app_count: usize,
+    pub data_count: usize,
+    pub original_bytes: u64,
+    pub compressed_bytes: u64,
+    /// Set when the manifest could not be read.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DetectedBackups {
+    /// Backup passed on the command line or sitting next to the running exe (post-format launch).
+    pub launch_backup: Option<String>,
+    /// All backups found on mounted drives, newest first.
+    pub backups: Vec<BackupSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RestoreRequest {
+    pub backup_dir: String,
+    pub install_apps: bool,
+    pub overwrite_existing: bool,
+    pub dry_run: bool,
+    /// Extract everything below this folder instead of the real locations (mock restore).
+    pub sandbox_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RestoreItemKind {
+    App,
+    Custom,
+}
+
+/// One blob to extract, as verified before anything is written.
+#[derive(Debug, Clone, Serialize)]
+pub struct RestoreItem {
+    pub kind: RestoreItemKind,
+    pub label: String,
+    pub blob_file: String,
+    /// Where files will be written (after env expansion, profile remap and sandboxing).
+    pub target_path: String,
+    pub file_count: u64,
+    pub original_bytes: u64,
+    /// Blob decoded fully, checksum matched and counts agree with the manifest.
+    pub verified: bool,
+    /// Files that already exist at the target.
+    pub existing_files: u64,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlannedInstall {
+    pub id: String,
+    /// Manifest entries sharing this id (multi-path apps), installed once.
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RestorePlan {
+    pub backup_dir: String,
+    pub created_at: String,
+    pub items: Vec<RestoreItem>,
+    pub installs: Vec<PlannedInstall>,
+    /// Selected at backup time but not in the rule dictionary: reinstall by hand.
+    pub manual_apps: Vec<String>,
+    pub winget_version: Option<String>,
+    /// Blocking issues; nothing is restored while any exist.
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallStatus {
+    Installed,
+    AlreadyInstalled,
+    RebootRequired,
+    NotFound,
+    Failed,
+    Planned,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallResult {
+    pub id: String,
+    pub name: String,
+    pub status: InstallStatus,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemStatus {
+    Restored,
+    Planned,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ItemResult {
+    pub label: String,
+    pub target_path: String,
+    pub status: ItemStatus,
+    pub files_written: u64,
+    pub files_kept: u64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RestoreReport {
+    pub dry_run: bool,
+    pub installs: Vec<InstallResult>,
+    pub items: Vec<ItemResult>,
+    pub manual_apps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RestorePhase {
+    Verifying,
+    Installing,
+    Extracting,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RestoreProgress {
+    pub phase: RestorePhase,
+    pub step: usize,
+    pub total_steps: usize,
+    pub label: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
 }

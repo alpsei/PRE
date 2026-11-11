@@ -19,7 +19,17 @@
         <button data-tab="apps" role="tab">Applications &amp; Profiles</button>
         <button data-tab="storage" role="tab">User Data &amp; Storage Tree</button>
         <button data-tab="backup" role="tab">Backup Destination</button>
+        <button data-tab="restore" role="tab">Restore</button>
       </nav>
+
+      <div id="restore-banner" class="hidden">
+        <div class="flex items-center justify-between gap-4 border-b border-sky-500/40 bg-sky-500/10 px-6 py-2 text-sm text-sky-200">
+          <span id="restore-banner-text"></span>
+          <button id="restore-banner-open" class="shrink-0 rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500">
+            Open Restore
+          </button>
+        </div>
+      </div>
 
       <main class="flex-1 overflow-auto p-6">
         <!-- Applications & Profiles -->
@@ -128,6 +138,84 @@
             <p id="progress-text" class="text-xs text-slate-400"></p>
           </div>
           <div id="result"></div>
+        </section>
+
+        <!-- Restore -->
+        <section data-panel="restore" class="hidden space-y-5">
+          <div>
+            <h2 class="mb-2 text-sm font-semibold text-slate-300">Backups found</h2>
+            <ul id="restore-backups" class="divide-y divide-slate-800 rounded border border-slate-800"></ul>
+            <form id="restore-path-form" class="mt-2 flex gap-2">
+              <input
+                id="restore-path"
+                placeholder="E:\PostFormatBackup or a backup folder"
+                class="flex-1 rounded border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
+              />
+              <button class="rounded border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800">Use this folder</button>
+            </form>
+          </div>
+
+          <div class="space-y-2 text-sm">
+            <label class="flex items-center gap-2">
+              <input id="opt-install" type="checkbox" checked class="accent-sky-500" />
+              Install apps with winget (silent, each app once)
+            </label>
+            <label class="flex items-center gap-2">
+              <input id="opt-overwrite" type="checkbox" checked class="accent-sky-500" />
+              Overwrite existing files (needed for app settings to replace installer defaults)
+            </label>
+            <details class="text-xs text-slate-400">
+              <summary class="cursor-pointer">Advanced: test restore into a folder</summary>
+              <div class="mt-2 space-y-1 pl-4">
+                <input
+                  id="opt-sandbox"
+                  placeholder="D:\restore-test (leave empty to restore to the real locations)"
+                  class="w-full rounded border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
+                />
+                <p>Everything is extracted below this folder (e.g. C:\Users\you\AppData → D:\restore-test\C\Users\you\AppData).</p>
+              </div>
+            </details>
+          </div>
+
+          <div class="space-y-3">
+            <button id="verify-restore" class="rounded border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800 disabled:opacity-50">
+              Verify backup
+            </button>
+            <p id="restore-status" class="text-sm text-slate-400"></p>
+            <div id="restore-plan" class="space-y-3"></div>
+          </div>
+
+          <div id="overwrite-review" class="hidden space-y-2 rounded border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+            <p id="overwrite-review-text"></p>
+            <label id="overwrite-ack-row" class="flex items-center gap-2">
+              <input id="overwrite-ack" type="checkbox" class="accent-amber-500" />
+              Replace the existing files with the backed-up versions.
+            </label>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-3">
+            <button id="dry-run" class="rounded border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40">
+              Dry run
+            </button>
+            <button
+              id="start-restore"
+              class="rounded bg-sky-600 px-5 py-2 text-sm font-medium hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Restore
+            </button>
+            <button id="cancel-restore" class="hidden rounded border border-red-500/60 px-4 py-2 text-sm text-red-300 hover:bg-red-500/10">
+              Cancel
+            </button>
+            <span id="restore-hint" class="text-xs text-slate-400"></span>
+          </div>
+
+          <div id="restore-progress" class="hidden space-y-1">
+            <div class="h-2 overflow-hidden rounded bg-slate-800">
+              <div id="restore-progress-fill" class="h-full bg-sky-500 transition-[width]" style="width: 0%"></div>
+            </div>
+            <p id="restore-progress-text" class="text-xs text-slate-400"></p>
+          </div>
+          <div id="restore-result"></div>
         </section>
       </main>
     </div>

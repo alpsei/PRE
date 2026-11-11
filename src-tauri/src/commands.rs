@@ -6,16 +6,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::models::{
-    AgentInfo, BackupPlan, BackupRequest, BackupResult, DirectoryNode, DriveInfo, InstalledApp, RiskThresholds,
-    UserFolder,
+    AgentInfo, BackupPlan, BackupRequest, BackupResult, DetectedBackups, DirectoryNode, DriveInfo, InstalledApp,
+    RestorePlan, RestoreReport, RestoreRequest, RiskThresholds, UserFolder,
 };
+use crate::restore::{self, Winget};
 use crate::{analyzer, backup, scanner, storage};
 
 /// Event carrying `BackupProgress` payloads while `start_backup` runs.
 pub const BACKUP_PROGRESS_EVENT: &str = "backup-progress";
+/// Event carrying `RestoreProgress` payloads while `verify_restore` / `start_restore` run.
+pub const RESTORE_PROGRESS_EVENT: &str = "restore-progress";
 
+/// One long-running job (backup, verification or restore) at a time, cancellable via `cancel_job`.
 #[derive(Default)]
-pub struct BackupState {
+pub struct JobState {
     running: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
 }
@@ -62,27 +66,69 @@ pub async fn plan_backup(request: BackupRequest) -> Result<BackupPlan, String> {
 #[tauri::command]
 pub async fn start_backup(
     app: AppHandle,
-    state: State<'_, BackupState>,
+    state: State<'_, JobState>,
     request: BackupRequest,
 ) -> Result<BackupResult, String> {
-    if state.running.swap(true, Ordering::SeqCst) {
-        return Err("A backup is already running".into());
-    }
-    state.cancel.store(false, Ordering::SeqCst);
-    let cancel = state.cancel.clone();
-    let result = run_blocking(move || {
-        backup::run_backup(&request, &cancel, &mut |progress| {
+    run_job(&state, move |cancel| {
+        let mut result = backup::run_backup(&request, cancel, &mut |progress| {
             let _ = app.emit(BACKUP_PROGRESS_EVENT, progress);
-        })
+        })?;
+        result.agent_path = backup::copy_agent(std::path::Path::new(&result.backup_dir));
+        Ok(result)
     })
-    .await;
-    state.running.store(false, Ordering::SeqCst);
-    result
+    .await
 }
 
 #[tauri::command]
-pub fn cancel_backup(state: State<'_, BackupState>) {
+pub async fn detect_backups() -> Result<DetectedBackups, String> {
+    run_blocking(|| Ok(restore::detect_backups())).await
+}
+
+#[tauri::command]
+pub async fn verify_restore(
+    app: AppHandle,
+    state: State<'_, JobState>,
+    request: RestoreRequest,
+) -> Result<RestorePlan, String> {
+    run_job(&state, move |cancel| {
+        restore::plan_restore(&request, &Winget, cancel, &mut |progress| {
+            let _ = app.emit(RESTORE_PROGRESS_EVENT, progress);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn start_restore(
+    app: AppHandle,
+    state: State<'_, JobState>,
+    request: RestoreRequest,
+) -> Result<RestoreReport, String> {
+    run_job(&state, move |cancel| {
+        restore::run_restore(&request, &Winget, cancel, &mut |progress| {
+            let _ = app.emit(RESTORE_PROGRESS_EVENT, progress);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_job(state: State<'_, JobState>) {
     state.cancel.store(true, Ordering::SeqCst);
+}
+
+async fn run_job<T: Send + 'static>(
+    state: &JobState,
+    job: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    if state.running.swap(true, Ordering::SeqCst) {
+        return Err("Another backup or restore task is already running".into());
+    }
+    state.cancel.store(false, Ordering::SeqCst);
+    let cancel = state.cancel.clone();
+    let result = run_blocking(move || job(&cancel)).await;
+    state.running.store(false, Ordering::SeqCst);
+    result
 }
 
 /// Registry and filesystem work blocks; keep it off the async runtime's worker threads.

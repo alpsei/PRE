@@ -15,6 +15,8 @@ use crate::scanner::appdata_map;
 use crate::{analyzer, compressor, storage};
 
 pub const BACKUP_DIR_NAME: &str = "PostFormatBackup";
+/// Standalone copy of the agent placed in `<drive>\PostFormatBackup\`.
+pub const AGENT_EXE_NAME: &str = "PostFormatAgent.exe";
 /// Headroom on top of the uncompressed source size (manifest, filesystem overhead).
 const FREE_SPACE_MARGIN: u64 = 256 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -253,6 +255,7 @@ fn package(
         manifest_version: MANIFEST_VERSION.into(),
         created_at,
         os: "Windows".into(),
+        user_profile: std::env::var("USERPROFILE").ok(),
         apps,
         custom_paths,
         skipped_files: skipped_files.clone(),
@@ -267,7 +270,17 @@ fn package(
         original_bytes,
         compressed_bytes,
         skipped_files,
+        agent_path: None,
     })
+}
+
+/// Copies the running agent next to the backups so it can be launched after the format.
+/// Best effort: a failed copy never fails the backup.
+pub fn copy_agent(backup_dir: &Path) -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dest = backup_dir.parent()?.join(AGENT_EXE_NAME);
+    fs::copy(&exe, &dest).ok()?;
+    Some(dest.to_string_lossy().into_owned())
 }
 
 /// Drops sources that are already inside another selected source (first one wins for duplicates).
@@ -299,7 +312,7 @@ fn drop_nested_sources(sources: &mut Vec<PlannedSource>, reinstall_only: &mut Ve
 }
 
 /// Case-insensitive, component-wise "`path` is `base` or below it".
-fn is_within(path: &Path, base: &Path) -> bool {
+pub(crate) fn is_within(path: &Path, base: &Path) -> bool {
     let parts = |p: &Path| -> Vec<String> {
         p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect()
     };
@@ -441,7 +454,9 @@ mod tests {
             .chain(manifest.custom_paths.iter().map(|c| (&c.blob_file, c.stats.clone())))
         {
             let out = scratch.join(blob);
-            let files = compressor::extract_blob(&dir.join(blob), &out).unwrap();
+            let files = compressor::extract_blob(&dir.join(blob), &out, true, &AtomicBool::new(false), &mut |_| {})
+                .unwrap()
+                .files;
             let restored = analyzer::analyze_directory(&out.to_string_lossy(), &[]).unwrap();
             println!("{blob}: {files} files, {} bytes restored", restored.size_bytes);
             assert_eq!(files, source.file_count);
@@ -452,6 +467,10 @@ mod tests {
         assert_eq!(fs::read(scratch.join(&git_blob)).unwrap(), fs::read(gitconfig).unwrap());
 
         let _ = fs::remove_dir_all(&scratch);
+        if std::env::var_os("PFA_E2E_KEEP").is_some() {
+            println!("kept backup at {}", dir.display());
+            return;
+        }
         fs::remove_dir_all(&dir).unwrap();
         let _ = fs::remove_dir(&plan.backup_root); // only succeeds if empty
     }

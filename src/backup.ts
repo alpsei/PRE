@@ -2,7 +2,7 @@
 // packaging progress and result.
 import { selectedApps } from "./apps";
 import { $, el, formatBytes, formatCount, riskBadge } from "./dom";
-import { cancelBackup, listDrives, onBackupProgress, planBackup, startBackup } from "./ipc";
+import { cancelJob, listDrives, onBackupProgress, planBackup, startBackup } from "./ipc";
 import { selectedPaths, unselectedRisks } from "./storage";
 import type { BackupPlan, BackupProgress, BackupRequest, BackupResult, DriveInfo } from "./types";
 
@@ -27,7 +27,7 @@ export async function initBackup() {
   $("#refresh-drives").addEventListener("click", () => void loadDrives());
   $("#review-plan").addEventListener("click", () => void review());
   $("#start-backup").addEventListener("click", () => void start());
-  $("#cancel-backup").addEventListener("click", () => void cancelBackup());
+  $("#cancel-backup").addEventListener("click", () => void cancelJob());
   $<HTMLInputElement>("#risk-ack").addEventListener("change", (e) => {
     ackKey = (e.target as HTMLInputElement).checked ? riskKey() : "";
     updateStart();
@@ -230,6 +230,10 @@ function renderResult(r: BackupResult) {
     el("div", "text-xs text-slate-300",
       `${r.blob_count} blob(s) · ${formatCount(r.file_count)} files · ${formatBytes(r.original_bytes)} → ${formatBytes(r.compressed_bytes)} (${ratio.toFixed(0)}%)`),
   );
+  if (r.agent_path) {
+    box.append(el("div", "text-xs text-slate-300",
+      `After reinstalling Windows, run ${r.agent_path} to restore. It finds this backup automatically.`));
+  }
   if (r.skipped_files.length) {
     const details = el("details", "text-xs text-amber-300");
     details.append(

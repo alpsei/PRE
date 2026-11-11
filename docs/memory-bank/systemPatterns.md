@@ -23,6 +23,7 @@ The original keys are unchanged; additions are marked `+` (ADL-0006).
   "manifest_version": "1.0",
   "created_at": "2026-11-11T15:15:27Z",           // UTC
   "os": "Windows",
+  "user_profile": "C:\\Users\\alper",             // + %USERPROFILE% at backup time (profile remap on restore)
   "apps": [
     {
       "id": "Microsoft.VisualStudioCode",         // winget id; null if not in the rule dictionary
@@ -51,6 +52,31 @@ One zstd frame (level 3, multithreaded, content checksum) wrapping:
 `tag u8 | path_len u32 LE | path (UTF-8, '/'-separated, relative)`. Tag 1 = directory, tag 2 = file
 followed by `size u64 LE | mtime u64 LE | data`. Tag 0 ends the archive. A single-file root is one file entry with an empty path.
 Extraction rejects `..`, empty, `\` or `:` path segments.
+
+## Restore Flow (ADL-0007)
+1. **Detect:**
+   - the launch argument (`PostFormatAgent.exe [--restore] <dir|manifest>`)
+   - otherwise a backup next to the exe (the standalone copy lives in `<drive>\PostFormatBackup\`)
+   - plus every non-network drive's `PostFormatBackup\*`
+
+   A launch backup opens the Restore tab automatically.
+2. **Verify** (`verify_restore`, nothing written):
+   - parse the manifest (version `1.0`)
+   - resolve each target
+   - fully decode every blob: zstd checksum, structure, entry paths, file/byte counts against the manifest
+   - count existing files at each target
+   - check winget is available
+
+   Any problem blocks the restore.
+3. **Install:** `winget install --id <id> --exact --source winget --silent --accept-source-agreements --accept-package-agreements`, once per id (case-insensitive dedupe). Apps with `id: null` are listed for manual reinstall.
+4. **Extract:** after the installs, so restored configs replace installer defaults. Each file goes to a `*.pfa-partial` temp file and is renamed into place. Overwrite or keep-existing is per run, and overwriting existing files needs an explicit acknowledgement in the UI.
+
+**Target rules:**
+- `config_path` must be `%APPDATA%` / `%LOCALAPPDATA%` / `%USERPROFILE%` + plain relative path, expanded for the *current* user.
+- Custom paths under the backup-time `user_profile` (or `X:\Users\<name>` in legacy manifests) are moved onto the current profile.
+- Never writes below `%SystemRoot%`, `%ProgramFiles%`, `%ProgramFiles(x86)%` or `%ProgramData%`.
+- Blob names must be plain `*.bin` and winget ids must look like `Publisher.Package`.
+- **Sandbox:** `sandbox_root` maps `C:\x` to `<sandbox>\C\x` for mock or test restores.
 
 ## Failsafe Rule (CLAUDE.md #4)
 - Thresholds live in Rust (`analyzer::RISK_THRESHOLDS`): 1 GiB or 5,000 files, served via `get_risk_thresholds`.

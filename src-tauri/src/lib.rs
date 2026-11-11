@@ -4,13 +4,14 @@ mod commands;
 mod compressor;
 mod manifest;
 mod models;
+mod restore;
 mod scanner;
 mod storage;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .manage(commands::BackupState::default())
+        .manage(commands::JobState::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_agent_info,
             commands::get_risk_thresholds,
@@ -20,7 +21,10 @@ pub fn run() {
             commands::list_drives,
             commands::plan_backup,
             commands::start_backup,
-            commands::cancel_backup,
+            commands::detect_backups,
+            commands::verify_restore,
+            commands::start_restore,
+            commands::cancel_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -94,8 +94,7 @@ pub fn list_drives() -> Vec<DriveInfo> {
 
 /// Expands `%VAR%` references (registry `REG_EXPAND_SZ` values come back unexpanded).
 /// Unknown variables are left as-is.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn expand_env(raw: &str) -> String {
+pub(crate) fn expand_env(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(start) = rest.find('%') {

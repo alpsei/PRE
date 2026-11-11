@@ -1,0 +1,1004 @@
+//! Post-format restore (ADL-0007): detect backups, verify every blob before anything is changed,
+//! reinstall apps once per winget id, then extract profiles and user data to their locations.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::backup::{BACKUP_DIR_NAME, is_within};
+use crate::compressor::{self, CANCELLED};
+use crate::manifest::{BackupManifest, BlobSummary, MANIFEST_FILE, MANIFEST_VERSION};
+use crate::models::{
+    BackupSummary, DetectedBackups, DriveKind, InstallResult, InstallStatus, ItemResult, ItemStatus, PlannedInstall,
+    RestoreItem, RestoreItemKind, RestorePhase, RestorePlan, RestoreProgress, RestoreReport, RestoreRequest,
+};
+use crate::storage;
+
+/// Env vars a manifest `config_path` may start with (all per-user locations).
+const PROFILE_VARS: &[&str] = &["APPDATA", "LOCALAPPDATA", "USERPROFILE"];
+/// Restores never write below these, whatever the manifest says.
+const PROTECTED_VARS: &[&str] = &["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"];
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+
+/// App installation backend; `Winget` in the app, a fake in tests.
+pub trait Installer {
+    /// Installer version, or why it can't be used.
+    fn version(&self) -> Result<String, String>;
+    fn install(&self, id: &str) -> (InstallStatus, String);
+}
+
+pub struct Winget;
+
+impl Installer for Winget {
+    fn version(&self) -> Result<String, String> {
+        let out = hidden_command("winget").arg("--version").output().map_err(|e| {
+            format!("winget is not available ({e}); install \"App Installer\" from the Microsoft Store")
+        })?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            Err("winget is not working; update \"App Installer\" from the Microsoft Store".into())
+        }
+    }
+
+    fn install(&self, id: &str) -> (InstallStatus, String) {
+        let out = hidden_command("winget")
+            .args(["install", "--id", id, "--exact", "--source", "winget", "--silent"])
+            .args(["--accept-source-agreements", "--accept-package-agreements"])
+            .output();
+        match out {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+                classify_winget(o.status.code(), &text)
+            }
+            Err(e) => (InstallStatus::Failed, format!("could not start winget: {e}")),
+        }
+    }
+}
+
+// ---- Detection --------------------------------------------------------------
+
+/// Finds backups on local drives plus the one this process was launched with (if any).
+pub fn detect_backups() -> DetectedBackups {
+    let launch = launch_backup_dir();
+    let mut dirs = Vec::new();
+    for drive in storage::list_drives() {
+        if !matches!(drive.kind, DriveKind::Network) {
+            collect_backup_dirs(&Path::new(&drive.root).join(BACKUP_DIR_NAME), &mut dirs);
+        }
+    }
+    dirs.extend(launch.clone());
+    let mut seen = HashSet::new();
+    dirs.retain(|d| seen.insert(d.to_string_lossy().to_lowercase()));
+
+    let mut backups: Vec<_> = dirs.iter().map(|d| summarize(d)).collect();
+    backups.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    DetectedBackups {
+        launch_backup: launch.map(|p| p.to_string_lossy().into_owned()),
+        backups,
+    }
+}
+
+/// `agent.exe [--restore] <backup dir | PostFormatBackup dir | manifest>`, else a backup next to the exe
+/// (the standalone copy lives in `<drive>\PostFormatBackup\`).
+fn launch_backup_dir() -> Option<PathBuf> {
+    std::env::args_os()
+        .skip(1)
+        .filter(|a| a.to_str() != Some("--restore"))
+        .find_map(|a| resolve_backup_path(Path::new(&a)))
+        .or_else(|| resolve_backup_path(std::env::current_exe().ok()?.parent()?))
+}
+
+/// A manifest file, a backup folder, or a folder of backups (newest wins).
+fn resolve_backup_path(p: &Path) -> Option<PathBuf> {
+    if p.is_file() {
+        return p
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(MANIFEST_FILE))
+            .then(|| p.parent().map(Path::to_path_buf))
+            .flatten();
+    }
+    let mut found = Vec::new();
+    collect_backup_dirs(p, &mut found);
+    found.into_iter().max_by_key(|d| d.file_name().map(|n| n.to_os_string()))
+}
+
+fn collect_backup_dirs(root: &Path, out: &mut Vec<PathBuf>) {
+    if root.join(MANIFEST_FILE).is_file() {
+        out.push(root.to_path_buf());
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.join(MANIFEST_FILE).is_file() {
+            out.push(path);
+        }
+    }
+}
+
+fn summarize(dir: &Path) -> BackupSummary {
+    let mut summary = BackupSummary {
+        backup_dir: dir.to_string_lossy().into_owned(),
+        created_at: None,
+        app_count: 0,
+        data_count: 0,
+        original_bytes: 0,
+        compressed_bytes: 0,
+        error: None,
+    };
+    match load_manifest(dir) {
+        Ok(m) => {
+            let stats: Vec<&BlobSummary> =
+                m.apps.iter().map(|a| &a.stats).chain(m.custom_paths.iter().map(|c| &c.stats)).collect();
+            summary.created_at = Some(m.created_at);
+            summary.app_count = m.apps.len();
+            summary.data_count = m.custom_paths.len();
+            summary.original_bytes = stats.iter().map(|s| s.original_size_bytes).sum();
+            summary.compressed_bytes = stats.iter().map(|s| s.compressed_size_bytes).sum();
+        }
+        Err(e) => summary.error = Some(e),
+    }
+    summary
+}
+
+fn load_manifest(dir: &Path) -> Result<BackupManifest, String> {
+    let path = dir.join(MANIFEST_FILE);
+    let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let manifest: BackupManifest =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{} is not a valid manifest: {e}", path.display()))?;
+    if manifest.manifest_version != MANIFEST_VERSION {
+        return Err(format!("unsupported manifest version {}", manifest.manifest_version));
+    }
+    Ok(manifest)
+}
+
+// ---- Plan & verification ----------------------------------------------------
+
+/// Resolves every target and fully decodes every blob (checksum, structure, entry paths, counts)
+/// without writing anything. Restore refuses to start while `problems` is non-empty.
+pub fn plan_restore(
+    req: &RestoreRequest,
+    installer: &dyn Installer,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(RestoreProgress),
+) -> Result<RestorePlan, String> {
+    // Accept a backup folder, a manifest path, or a PostFormatBackup folder (newest backup).
+    let dir = resolve_backup_path(Path::new(&req.backup_dir)).unwrap_or_else(|| PathBuf::from(&req.backup_dir));
+    let manifest = load_manifest(&dir)?;
+    let sandbox = req.sandbox_root.as_deref().map(PathBuf::from);
+    let current_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+
+    let mut items = Vec::new();
+    for app in &manifest.apps {
+        if let (Some(blob), Some(template)) = (&app.blob_file, &app.config_path) {
+            let target = resolve_template(template);
+            items.push(new_item(RestoreItemKind::App, &app.name, blob, target, &app.stats, sandbox.as_deref()));
+        }
+    }
+    for data in &manifest.custom_paths {
+        let target = remap_profile(
+            Path::new(&data.original_path),
+            manifest.user_profile.as_deref(),
+            current_profile.as_deref(),
+        );
+        items.push(new_item(
+            RestoreItemKind::Custom,
+            &data.original_path,
+            &data.blob_file,
+            Ok(target),
+            &data.stats,
+            sandbox.as_deref(),
+        ));
+    }
+
+    let mut progress = RestoreProgress {
+        phase: RestorePhase::Verifying,
+        step: 0,
+        total_steps: items.len(),
+        label: String::new(),
+        bytes_done: 0,
+        bytes_total: items.iter().map(|i| i.original_bytes).sum(),
+    };
+    for (i, item) in items.iter_mut().enumerate() {
+        progress.step = i;
+        progress.label = item.label.clone();
+        emit(progress.clone());
+        if item.problem.is_some() {
+            continue;
+        }
+        let mut last_emit = Instant::now();
+        let checked = compressor::verify_blob(
+            &dir.join(&item.blob_file),
+            Some(Path::new(&item.target_path)),
+            cancel,
+            &mut |n| {
+                progress.bytes_done += n;
+                if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                    last_emit = Instant::now();
+                    emit(progress.clone());
+                }
+            },
+        );
+        match checked {
+            Ok(s) if s.files == item.file_count && s.bytes == item.original_bytes => {
+                item.verified = true;
+                item.existing_files = s.existing;
+            }
+            Ok(s) => {
+                item.problem = Some(format!(
+                    "blob holds {} files / {} bytes but the manifest expects {} / {}",
+                    s.files, s.bytes, item.file_count, item.original_bytes
+                ))
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(CANCELLED.into()),
+            Err(e) => item.problem = Some(format!("blob failed verification: {e}")),
+        }
+    }
+
+    let mut problems: Vec<String> = items
+        .iter()
+        .filter_map(|i| i.problem.as_ref().map(|p| format!("{}: {p}", i.label)))
+        .collect();
+
+    // One install per winget id, even when an app has several profile entries.
+    let mut installs: Vec<PlannedInstall> = Vec::new();
+    let mut manual_apps: Vec<String> = Vec::new();
+    for app in &manifest.apps {
+        match &app.id {
+            Some(id) if !is_valid_winget_id(id) => problems.push(format!("{}: invalid winget id {id:?}", app.name)),
+            Some(id) => match installs.iter_mut().find(|p| p.id.eq_ignore_ascii_case(id)) {
+                Some(planned) if !planned.names.contains(&app.name) => planned.names.push(app.name.clone()),
+                Some(_) => {}
+                None => installs.push(PlannedInstall { id: id.clone(), names: vec![app.name.clone()] }),
+            },
+            None if !manual_apps.contains(&app.name) => manual_apps.push(app.name.clone()),
+            None => {}
+        }
+    }
+
+    let mut winget_version = None;
+    if req.install_apps && !installs.is_empty() {
+        match installer.version() {
+            Ok(v) => winget_version = Some(v),
+            Err(e) => problems.push(format!("{e} (untick \"Install apps\" to restore files only)")),
+        }
+    }
+
+    Ok(RestorePlan {
+        backup_dir: dir.to_string_lossy().into_owned(),
+        created_at: manifest.created_at,
+        items,
+        installs,
+        manual_apps,
+        winget_version,
+        problems,
+    })
+}
+
+/// Verifies first (nothing is changed if any check fails), installs apps, then extracts every blob.
+/// Apps are installed before extraction so restored configs replace installer defaults.
+pub fn run_restore(
+    req: &RestoreRequest,
+    installer: &dyn Installer,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(RestoreProgress),
+) -> Result<RestoreReport, String> {
+    let plan = plan_restore(req, installer, cancel, emit)?;
+    if !plan.problems.is_empty() {
+        return Err(format!("Restore blocked, nothing was changed:\n{}", plan.problems.join("\n")));
+    }
+    if req.dry_run {
+        return Ok(dry_run_report(req, plan));
+    }
+
+    let dir = PathBuf::from(&plan.backup_dir);
+    let mut progress = RestoreProgress {
+        phase: RestorePhase::Installing,
+        step: 0,
+        total_steps: plan.installs.len() + plan.items.len(),
+        label: String::new(),
+        bytes_done: 0,
+        bytes_total: plan.items.iter().map(|i| i.original_bytes).sum(),
+    };
+
+    let mut installs = Vec::new();
+    for (i, planned) in plan.installs.iter().enumerate() {
+        let name = planned.names.join(", ");
+        if !req.install_apps {
+            installs.push(InstallResult {
+                id: planned.id.clone(),
+                name,
+                status: InstallStatus::Skipped,
+                detail: "app installation turned off".into(),
+            });
+            continue;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        progress.step = i;
+        progress.label = name.clone();
+        emit(progress.clone());
+        let (status, detail) = installer.install(&planned.id);
+        installs.push(InstallResult { id: planned.id.clone(), name, status, detail });
+    }
+
+    progress.phase = RestorePhase::Extracting;
+    let mut items = Vec::new();
+    for (i, item) in plan.items.iter().enumerate() {
+        progress.step = plan.installs.len() + i;
+        progress.label = item.label.clone();
+        emit(progress.clone());
+        let mut last_emit = Instant::now();
+        let extracted = compressor::extract_blob(
+            &dir.join(&item.blob_file),
+            Path::new(&item.target_path),
+            req.overwrite_existing,
+            cancel,
+            &mut |n| {
+                progress.bytes_done += n;
+                if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                    last_emit = Instant::now();
+                    emit(progress.clone());
+                }
+            },
+        );
+        let (status, files_written, files_kept, detail) = match extracted {
+            Ok(s) => (ItemStatus::Restored, s.files - s.kept, s.kept, String::new()),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(CANCELLED.into()),
+            Err(e) => (
+                ItemStatus::Failed,
+                0,
+                0,
+                format!("{e}. If the app is running (installers often start it), close it and restore again with \"Install apps\" off."),
+            ),
+        };
+        items.push(ItemResult {
+            label: item.label.clone(),
+            target_path: item.target_path.clone(),
+            status,
+            files_written,
+            files_kept,
+            detail,
+        });
+    }
+
+    Ok(RestoreReport { dry_run: false, installs, items, manual_apps: plan.manual_apps })
+}
+
+fn dry_run_report(req: &RestoreRequest, plan: RestorePlan) -> RestoreReport {
+    let installs = plan
+        .installs
+        .iter()
+        .map(|p| InstallResult {
+            id: p.id.clone(),
+            name: p.names.join(", "),
+            status: if req.install_apps { InstallStatus::Planned } else { InstallStatus::Skipped },
+            detail: if req.install_apps {
+                format!("winget install --id {} --exact --source winget --silent", p.id)
+            } else {
+                "app installation turned off".into()
+            },
+        })
+        .collect();
+    let items = plan
+        .items
+        .iter()
+        .map(|i| {
+            let kept = if req.overwrite_existing { 0 } else { i.existing_files };
+            ItemResult {
+                label: i.label.clone(),
+                target_path: i.target_path.clone(),
+                status: ItemStatus::Planned,
+                files_written: i.file_count - kept,
+                files_kept: kept,
+                detail: format!(
+                    "{} existing file(s) would be {}",
+                    i.existing_files,
+                    if req.overwrite_existing { "overwritten" } else { "kept" }
+                ),
+            }
+        })
+        .collect();
+    RestoreReport { dry_run: true, installs, items, manual_apps: plan.manual_apps }
+}
+
+fn new_item(
+    kind: RestoreItemKind,
+    label: &str,
+    blob_file: &str,
+    target: Result<PathBuf, String>,
+    stats: &BlobSummary,
+    sandbox: Option<&Path>,
+) -> RestoreItem {
+    let checked = target.and_then(|t| {
+        validate_target(&t)?;
+        if !is_plain_blob_name(blob_file) {
+            return Err(format!("invalid blob file name {blob_file:?}"));
+        }
+        Ok(match sandbox {
+            Some(root) => sandbox_path(root, &t),
+            None => t,
+        })
+    });
+    let (target_path, problem) = match checked {
+        Ok(t) => (t.to_string_lossy().into_owned(), None),
+        Err(e) => (String::new(), Some(e)),
+    };
+    RestoreItem {
+        kind,
+        label: label.to_string(),
+        blob_file: blob_file.to_string(),
+        target_path,
+        file_count: stats.file_count,
+        original_bytes: stats.original_size_bytes,
+        verified: false,
+        existing_files: 0,
+        problem,
+    }
+}
+
+// ---- Path rules -------------------------------------------------------------
+
+/// Expands `%APPDATA%\...`, `%LOCALAPPDATA%\...` or `%USERPROFILE%\...` for the *current* user.
+/// Anything else (other variables, `..`, nested `%`) is rejected.
+fn resolve_template(template: &str) -> Result<PathBuf, String> {
+    let bad = || format!("unsupported config path {template:?}");
+    let (var, tail) = template.strip_prefix('%').and_then(|r| r.split_once('%')).ok_or_else(bad)?;
+    if !PROFILE_VARS.iter().any(|v| v.eq_ignore_ascii_case(var)) {
+        return Err(bad());
+    }
+    if !tail.is_empty() && !tail.starts_with('\\') {
+        return Err(bad());
+    }
+    let tail = tail.trim_start_matches('\\');
+    if tail.contains('%') || Path::new(tail).components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(bad());
+    }
+    let base = std::env::var_os(var).ok_or_else(|| format!("%{var}% is not set for this user"))?;
+    Ok(PathBuf::from(base).join(tail))
+}
+
+fn validate_target(path: &Path) -> Result<(), String> {
+    let absolute = matches!(path.components().next(), Some(Component::Prefix(_))) && path.has_root();
+    if !absolute || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("target {} is not a plain absolute path", path.display()));
+    }
+    for var in PROTECTED_VARS {
+        if let Some(base) = std::env::var_os(var) {
+            if is_within(path, Path::new(&base)) {
+                return Err(format!("refusing to write into {}", Path::new(&base).display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves a custom path from the old user profile onto the current one
+/// (e.g. `C:\Users\Old\Desktop\x` -> `C:\Users\New\Desktop\x`). Paths outside the profile are kept.
+fn remap_profile(original: &Path, old_profile: Option<&str>, current: Option<&Path>) -> PathBuf {
+    let Some(current) = current else {
+        return original.to_path_buf();
+    };
+    let depth = match old_profile {
+        Some(old) => is_within(original, Path::new(old)).then(|| Path::new(old).components().count()),
+        None => legacy_profile_depth(original),
+    };
+    match depth {
+        Some(n) => current.join(original.components().skip(n).collect::<PathBuf>()),
+        None => original.to_path_buf(),
+    }
+}
+
+/// Manifests without `user_profile`: treat `X:\Users\<name>\` as the old profile.
+fn legacy_profile_depth(path: &Path) -> Option<usize> {
+    let parts: Vec<_> = path.components().collect();
+    let name = |i: usize| parts.get(i).map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+    let is_profile = matches!(parts.first(), Some(Component::Prefix(_)))
+        && name(2).as_deref() == Some("users")
+        && !matches!(name(3).as_deref(), None | Some("public") | Some("default"));
+    is_profile.then_some(4)
+}
+
+/// `C:\Users\x\AppData` -> `<sandbox>\C\Users\x\AppData`.
+fn sandbox_path(sandbox: &Path, target: &Path) -> PathBuf {
+    let mut out = sandbox.to_path_buf();
+    for c in target.components() {
+        match c {
+            Component::Prefix(p) => {
+                let drive = p.as_os_str().to_string_lossy().replace(['\\', '?', ':'], " ");
+                out.push(drive.trim().replace(' ', "_"));
+            }
+            Component::Normal(s) => out.push(s),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn is_plain_blob_name(name: &str) -> bool {
+    name.ends_with(".bin") && !name.contains(['/', '\\', ':']) && !name.starts_with('.')
+}
+
+/// Winget ids look like `Publisher.Package`; never let one be parsed as a CLI option.
+fn is_valid_winget_id(id: &str) -> bool {
+    id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
+}
+
+// ---- winget -----------------------------------------------------------------
+
+fn hidden_command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn classify_winget(code: Option<i32>, output: &str) -> (InstallStatus, String) {
+    const ALREADY_INSTALLED: i32 = 0x8A15_0061_u32 as i32;
+    const NO_APPLICABLE_UPGRADE: i32 = 0x8A15_002B_u32 as i32;
+    const NO_PACKAGE_FOUND: i32 = 0x8A15_0014_u32 as i32;
+    const REBOOT_REQUIRED: i32 = 0x8A15_0109_u32 as i32;
+
+    let status = match code {
+        Some(0) => InstallStatus::Installed,
+        Some(ALREADY_INSTALLED | NO_APPLICABLE_UPGRADE) => InstallStatus::AlreadyInstalled,
+        Some(REBOOT_REQUIRED) => InstallStatus::RebootRequired,
+        Some(NO_PACKAGE_FOUND) => InstallStatus::NotFound,
+        _ if output.to_lowercase().contains("already installed") => InstallStatus::AlreadyInstalled,
+        _ => InstallStatus::Failed,
+    };
+    let last = last_meaningful_line(output);
+    let detail = match (status, code) {
+        (InstallStatus::Failed, Some(c)) => format!("exit code 0x{:08X}: {last}", c as u32),
+        _ => last,
+    };
+    (status, detail)
+}
+
+/// winget redraws spinners/progress bars with `\r`; keep the last line with real text.
+fn last_meaningful_line(output: &str) -> String {
+    output
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|l| l.chars().any(|c| c.is_alphanumeric()))
+        .last()
+        .unwrap_or("")
+        .chars()
+        .take(300)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{self, ManifestApp, ManifestCustomPath};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("pfa-restore-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            self.0.join(rel)
+        }
+
+        fn file(&self, rel: &str, data: &[u8]) {
+            let p = self.path(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, data).unwrap();
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeInstaller {
+        calls: RefCell<Vec<String>>,
+        version: Option<String>,
+    }
+
+    impl FakeInstaller {
+        fn working() -> Self {
+            FakeInstaller { version: Some("v-test".into()), ..Default::default() }
+        }
+    }
+
+    impl Installer for FakeInstaller {
+        fn version(&self) -> Result<String, String> {
+            self.version.clone().ok_or_else(|| "winget is not available".into())
+        }
+        fn install(&self, id: &str) -> (InstallStatus, String) {
+            self.calls.borrow_mut().push(id.to_string());
+            (InstallStatus::Installed, "Successfully installed".into())
+        }
+    }
+
+    /// Relative path -> file bytes (`None` for directories).
+    fn tree(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+        walkdir::WalkDir::new(root)
+            .min_depth(1)
+            .into_iter()
+            .map(Result::unwrap)
+            .map(|e| {
+                let rel = e.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                (rel, e.file_type().is_file().then(|| fs::read(e.path()).unwrap()))
+            })
+            .collect()
+    }
+
+    struct Fixture {
+        backup: PathBuf,
+        profile_src: PathBuf,
+        data_src: PathBuf,
+        gitconfig: PathBuf,
+    }
+
+    const CODE_TEMPLATE: &str = r"%APPDATA%\PfaRestoreTest\Code\User";
+    const CODE_EXT_TEMPLATE: &str = r"%USERPROFILE%\.pfa-restore-test-vscode";
+    const GIT_TEMPLATE: &str = r"%USERPROFILE%\.pfa-restore-test-gitconfig";
+    const OLD_DATASET: &str = r"C:\Users\OldUser\Desktop\dataset";
+
+    /// A realistic backup: a multi-path app, a single-file profile, a reinstall-only app,
+    /// an unmapped app and a custom folder recorded under a different (old) user profile.
+    fn build_backup(s: &Scratch) -> Fixture {
+        let noise: Vec<u8> = (0..1_500_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        s.file("src/profile/settings.json", b"{\"editor.fontSize\": 14}");
+        s.file("src/profile/snippets/rust.json", b"{}");
+        s.file("src/profile/globalStorage/state.vscdb", &noise[..200_000]);
+        s.file("src/extensions/extensions.json", b"[]");
+        s.file("src/dataset/a.csv", b"x,y\n1,2\n");
+        s.file("src/dataset/images/1.png", &noise);
+        fs::create_dir_all(s.path("src/dataset/empty")).unwrap();
+        s.file("src/.gitconfig", b"[user]\n\tname = Test\n");
+
+        let backup = s.path("backup");
+        fs::create_dir_all(&backup).unwrap();
+        let never = AtomicBool::new(false);
+        let pack = |src: &str, blob: &str| {
+            let st = compressor::write_blob(&s.path(src), &[], &backup.join(blob), &never, &mut |_, _| {}).unwrap();
+            BlobSummary {
+                original_size_bytes: st.original_bytes,
+                compressed_size_bytes: st.compressed_bytes,
+                file_count: st.file_count,
+            }
+        };
+        let app = |id: Option<&str>, name: &str, path: Option<&str>, blob: Option<&str>, stats: BlobSummary| ManifestApp {
+            id: id.map(Into::into),
+            name: name.into(),
+            version: None,
+            config_path: path.map(Into::into),
+            blob_file: blob.map(Into::into),
+            excludes: vec![],
+            stats,
+        };
+        let manifest = BackupManifest {
+            manifest_version: MANIFEST_VERSION.into(),
+            created_at: "2026-11-11T00:00:00Z".into(),
+            os: "Windows".into(),
+            user_profile: Some(r"C:\Users\OldUser".into()),
+            apps: vec![
+                app(Some("Microsoft.VisualStudioCode"), "VS Code", Some(CODE_TEMPLATE), Some("app_code.bin"), pack("src/profile", "app_code.bin")),
+                app(Some("Microsoft.VisualStudioCode"), "VS Code", Some(CODE_EXT_TEMPLATE), Some("app_code_2.bin"), pack("src/extensions", "app_code_2.bin")),
+                app(Some("Git.Git"), "Git", Some(GIT_TEMPLATE), Some("app_git.bin"), pack("src/.gitconfig", "app_git.bin")),
+                app(Some("7zip.7zip"), "7-Zip", None, None, BlobSummary::default()),
+                app(None, "Some Tool", None, None, BlobSummary::default()),
+            ],
+            custom_paths: vec![ManifestCustomPath {
+                original_path: OLD_DATASET.into(),
+                blob_file: "data_dataset.bin".into(),
+                stats: pack("src/dataset", "data_dataset.bin"),
+            }],
+            skipped_files: vec![],
+        };
+        manifest::write(&backup, &manifest).unwrap();
+        Fixture {
+            backup,
+            profile_src: s.path("src/profile"),
+            data_src: s.path("src/dataset"),
+            gitconfig: s.path("src/.gitconfig"),
+        }
+    }
+
+    fn request(f: &Fixture, sandbox: &Path, dry_run: bool) -> RestoreRequest {
+        RestoreRequest {
+            backup_dir: f.backup.to_string_lossy().into_owned(),
+            install_apps: true,
+            overwrite_existing: true,
+            dry_run,
+            sandbox_root: Some(sandbox.to_string_lossy().into_owned()),
+        }
+    }
+
+    fn sandboxed(sandbox: &Path, template: &str) -> PathBuf {
+        sandbox_path(sandbox, &resolve_template(template).unwrap())
+    }
+
+    fn restore(req: &RestoreRequest, installer: &FakeInstaller) -> Result<RestoreReport, String> {
+        run_restore(req, installer, &AtomicBool::new(false), &mut |_| {})
+    }
+
+    #[test]
+    fn mock_restore_into_sandbox_restores_everything_byte_for_byte() {
+        let s = Scratch::new("full");
+        let f = build_backup(&s);
+        let sandbox = s.path("sandbox");
+        let installer = FakeInstaller::working();
+
+        let report = restore(&request(&f, &sandbox, false), &installer).unwrap();
+
+        // Each winget id exactly once, in manifest order; the unmapped app is listed for manual install.
+        assert_eq!(*installer.calls.borrow(), ["Microsoft.VisualStudioCode", "Git.Git", "7zip.7zip"]);
+        assert_eq!(report.manual_apps, ["Some Tool"]);
+        assert!(report.installs.iter().all(|i| i.status == InstallStatus::Installed));
+        assert_eq!(report.installs[0].name, "VS Code");
+        assert!(report.items.iter().all(|i| i.status == ItemStatus::Restored), "{:#?}", report.items);
+
+        assert_eq!(tree(&sandboxed(&sandbox, CODE_TEMPLATE)), tree(&f.profile_src));
+        assert_eq!(fs::read(sandboxed(&sandbox, GIT_TEMPLATE)).unwrap(), fs::read(&f.gitconfig).unwrap());
+
+        // The custom folder moved from C:\Users\OldUser onto the current profile.
+        let profile = std::env::var("USERPROFILE").unwrap();
+        let dataset = sandbox_path(&sandbox, &Path::new(&profile).join(r"Desktop\dataset"));
+        assert_eq!(tree(&dataset), tree(&f.data_src));
+        assert!(dataset.join("empty").is_dir());
+
+        // Nothing escaped the sandbox.
+        assert!(!resolve_template(CODE_TEMPLATE).unwrap().exists());
+        assert!(!resolve_template(GIT_TEMPLATE).unwrap().exists());
+    }
+
+    #[test]
+    fn dry_run_verifies_and_reports_but_changes_nothing() {
+        let s = Scratch::new("dry");
+        let f = build_backup(&s);
+        let sandbox = s.path("sandbox");
+        // One file already exists at a target: it must be counted, not touched.
+        let existing = sandboxed(&sandbox, CODE_TEMPLATE).join("settings.json");
+        fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        fs::write(&existing, b"local").unwrap();
+
+        let installer = FakeInstaller::working();
+        let plan = plan_restore(&request(&f, &sandbox, true), &installer, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+        assert!(plan.items.iter().all(|i| i.verified));
+        assert_eq!(plan.items[0].existing_files, 1);
+        assert_eq!(plan.installs.len(), 3);
+        assert_eq!(plan.winget_version.as_deref(), Some("v-test"));
+
+        let report = restore(&request(&f, &sandbox, true), &installer).unwrap();
+        assert!(report.dry_run);
+        assert!(installer.calls.borrow().is_empty());
+        assert!(report.items.iter().all(|i| i.status == ItemStatus::Planned));
+        assert!(report.installs.iter().all(|i| i.status == InstallStatus::Planned));
+        assert_eq!(tree(&sandbox).values().filter(|v| v.is_some()).count(), 1);
+        assert_eq!(fs::read(&existing).unwrap(), b"local");
+    }
+
+    #[test]
+    fn corrupted_blob_blocks_the_whole_restore() {
+        let s = Scratch::new("corrupt");
+        let f = build_backup(&s);
+        let blob = f.backup.join("data_dataset.bin");
+        let mut bytes = fs::read(&blob).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0x5A;
+        fs::write(&blob, bytes).unwrap();
+
+        let sandbox = s.path("sandbox");
+        let installer = FakeInstaller::working();
+        let err = restore(&request(&f, &sandbox, false), &installer).unwrap_err();
+        assert!(err.contains("nothing was changed") && err.contains("dataset"), "{err}");
+        assert!(installer.calls.borrow().is_empty(), "no app may be installed");
+        assert!(!sandbox.exists(), "no file may be written");
+    }
+
+    #[test]
+    fn missing_winget_blocks_unless_installs_are_off() {
+        let s = Scratch::new("nowinget");
+        let f = build_backup(&s);
+        let sandbox = s.path("sandbox");
+        let installer = FakeInstaller::default();
+        assert!(restore(&request(&f, &sandbox, false), &installer).unwrap_err().contains("winget"));
+
+        let mut req = request(&f, &sandbox, false);
+        req.install_apps = false;
+        let report = restore(&req, &installer).unwrap();
+        assert!(report.installs.iter().all(|i| i.status == InstallStatus::Skipped));
+        assert!(report.items.iter().all(|i| i.status == ItemStatus::Restored));
+    }
+
+    #[test]
+    fn tampered_manifest_paths_are_rejected() {
+        let s = Scratch::new("tamper");
+        let f = build_backup(&s);
+        let path = f.backup.join(MANIFEST_FILE);
+        let mut m: BackupManifest = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m.apps[0].config_path = Some(r"%APPDATA%\..\..\..\Windows\System32".into());
+        m.apps[1].config_path = Some(r"%WINDIR%\System32".into());
+        m.apps[2].blob_file = Some(r"..\..\evil.bin".into());
+        m.apps[3].id = Some("--override".into());
+        m.custom_paths[0].original_path = std::env::var("SystemRoot").unwrap() + r"\Temp\x";
+        manifest::write(&f.backup, &m).unwrap();
+
+        let plan = plan_restore(&request(&f, &s.path("sandbox"), false), &FakeInstaller::working(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        assert_eq!(plan.problems.len(), 5, "{:#?}", plan.problems);
+        assert!(plan.items.iter().all(|i| !i.verified));
+    }
+
+    #[test]
+    fn template_resolution_is_restricted_to_user_profile_vars() {
+        let appdata = std::env::var("APPDATA").unwrap();
+        assert_eq!(resolve_template(r"%appdata%\Code\User").unwrap(), Path::new(&appdata).join(r"Code\User"));
+        assert!(resolve_template(r"%USERPROFILE%\.gitconfig").is_ok());
+        for bad in [r"%WINDIR%\x", r"%APPDATA%\..\x", r"%APPDATA%x", r"C:\x", r"%APPDATA%\%TEMP%", "%APPDATA"] {
+            assert!(resolve_template(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn custom_paths_follow_the_user_profile() {
+        let new = Path::new(r"C:\Users\New");
+        let remap = |p: &str, old: Option<&str>| remap_profile(Path::new(p), old, Some(new));
+        assert_eq!(remap(r"C:\Users\Old\Desktop\x", Some(r"C:\Users\Old")), Path::new(r"C:\Users\New\Desktop\x"));
+        assert_eq!(remap(r"c:\users\old\Documents", Some(r"C:\Users\Old")), Path::new(r"C:\Users\New\Documents"));
+        assert_eq!(remap(r"D:\datasets", Some(r"C:\Users\Old")), Path::new(r"D:\datasets"));
+        // Legacy manifests without `user_profile`.
+        assert_eq!(remap(r"C:\Users\Old\Pictures", None), Path::new(r"C:\Users\New\Pictures"));
+        assert_eq!(remap(r"C:\Users\Public\Videos", None), Path::new(r"C:\Users\Public\Videos"));
+    }
+
+    #[test]
+    fn sandbox_paths_keep_the_drive_as_a_folder() {
+        assert_eq!(
+            sandbox_path(Path::new(r"T:\sb"), Path::new(r"C:\Users\x\AppData")),
+            Path::new(r"T:\sb\C\Users\x\AppData")
+        );
+    }
+
+    #[test]
+    fn winget_exit_codes_are_classified() {
+        assert_eq!(classify_winget(Some(0), "Successfully installed").0, InstallStatus::Installed);
+        assert_eq!(classify_winget(Some(0x8A15_0061_u32 as i32), "").0, InstallStatus::AlreadyInstalled);
+        assert_eq!(classify_winget(Some(0x8A15_002B_u32 as i32), "").0, InstallStatus::AlreadyInstalled);
+        assert_eq!(classify_winget(Some(0x8A15_0014_u32 as i32), "").0, InstallStatus::NotFound);
+        assert_eq!(classify_winget(Some(0x8A15_0109_u32 as i32), "").0, InstallStatus::RebootRequired);
+        let (status, detail) = classify_winget(Some(1), "  -\r  \\\r  Installer failed with exit code: 1603\r\n");
+        assert_eq!(status, InstallStatus::Failed);
+        assert_eq!(detail, "exit code 0x00000001: Installer failed with exit code: 1603");
+        assert!(!is_valid_winget_id("--override"));
+        assert!(is_valid_winget_id("Notepad++.Notepad++"));
+    }
+
+    #[test]
+    fn launch_path_resolves_manifest_backup_dir_or_newest_backup() {
+        let s = Scratch::new("launch");
+        s.file(&format!("PostFormatBackup/20260101-000000/{MANIFEST_FILE}"), b"{}");
+        s.file(&format!("PostFormatBackup/20261111-120000/{MANIFEST_FILE}"), b"{}");
+        let root = s.path("PostFormatBackup");
+        let newest = root.join("20261111-120000");
+        assert_eq!(resolve_backup_path(&root), Some(newest.clone()));
+        assert_eq!(resolve_backup_path(&newest), Some(newest.clone()));
+        assert_eq!(resolve_backup_path(&newest.join(MANIFEST_FILE)), Some(newest));
+        assert_eq!(resolve_backup_path(&s.path("nothing-here")), None);
+    }
+
+    /// Real backup to a drive, then a full restore of it into a temp sandbox (no winget calls):
+    /// `PFA_E2E_TARGET=D:\ cargo test host_backup_restore_e2e -- --ignored --nocapture`
+    #[test]
+    #[ignore = "writes a backup to the drive in PFA_E2E_TARGET"]
+    fn host_backup_restore_e2e() {
+        use crate::analyzer;
+        use crate::backup;
+        use crate::models::{AppSelection, BackupRequest};
+        use crate::scanner::appdata_map;
+
+        let target = std::env::var("PFA_E2E_TARGET").expect("set PFA_E2E_TARGET, e.g. D:\\");
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").canonicalize().unwrap();
+        let docs = PathBuf::from(docs.to_string_lossy().trim_start_matches(r"\\?\"));
+        // Apps that are usually closed, so their files don't change between backup and comparison.
+        let apps = ["Git", "OBS Studio"];
+        let req = BackupRequest {
+            target_root: target,
+            apps: apps.map(|name| AppSelection { name: name.into(), version: None }).into(),
+            custom_paths: vec![docs.to_string_lossy().into_owned()],
+        };
+        let result = backup::run_backup(&req, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        println!("backup: {} blobs, {} files, {} -> {} bytes, {} skipped",
+            result.blob_count, result.file_count, result.original_bytes, result.compressed_bytes, result.skipped_files.len());
+
+        let detected = detect_backups();
+        assert!(detected.backups.iter().any(|b| b.backup_dir.eq_ignore_ascii_case(&result.backup_dir)));
+
+        let s = Scratch::new("host");
+        let sandbox = s.path("sandbox");
+        let installer = FakeInstaller::working();
+        let rreq = RestoreRequest {
+            backup_dir: result.backup_dir.clone(),
+            install_apps: true,
+            overwrite_existing: true,
+            dry_run: false,
+            sandbox_root: Some(sandbox.to_string_lossy().into_owned()),
+        };
+        let mut events = 0;
+        let report = run_restore(&rreq, &installer, &AtomicBool::new(false), &mut |_| events += 1).unwrap();
+        println!("restore: installs {:?}, {} progress events", installer.calls.borrow(), events);
+        for item in &report.items {
+            println!("  {:?} {} -> {} ({} files)", item.status, item.label, item.target_path, item.files_written);
+        }
+        assert!(report.items.iter().all(|i| i.status == ItemStatus::Restored));
+        let ids = installer.calls.borrow().clone();
+        assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len(), "duplicate installs");
+
+        // Compare every restored location with the live source (after the same exclusions).
+        // Files skipped as locked during backup are excluded from the comparison.
+        let skipped: HashSet<String> = result.skipped_files.iter().map(|f| f.path.to_lowercase()).collect();
+        let source_tree = |root: &Path, excludes: &[String]| -> BTreeMap<String, Option<Vec<u8>>> {
+            if root.is_file() {
+                return BTreeMap::from([(String::new(), Some(fs::read(root).unwrap()))]);
+            }
+            analyzer::walk(root, excludes)
+                .map(Result::unwrap)
+                .filter(|e| e.file_type().is_dir() || e.file_type().is_file())
+                .filter(|e| !skipped.contains(&e.path().to_string_lossy().to_lowercase()))
+                .map(|e| {
+                    let rel = e.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                    (rel, e.file_type().is_file().then(|| fs::read(e.path()).unwrap()))
+                })
+                .collect()
+        };
+        let restored_tree = |p: &Path| {
+            if p.is_file() { BTreeMap::from([(String::new(), Some(fs::read(p).unwrap()))]) } else { tree(p) }
+        };
+        let mut compared = 0;
+        for name in apps {
+            let rule = appdata_map::find_rule(name).unwrap();
+            for path_rule in rule.paths {
+                let src = path_rule.resolve().unwrap();
+                let excludes: Vec<String> = path_rule.excludes.iter().map(|s| s.to_string()).collect();
+                let restored = sandbox_path(&sandbox, &src);
+                let mut got = restored_tree(&restored);
+                got.retain(|k, _| !skipped.contains(&src.join(k).to_string_lossy().to_lowercase()));
+                assert_eq!(got, source_tree(&src, &excludes), "{}", src.display());
+                println!("  identical: {}", src.display());
+                compared += 1;
+            }
+        }
+        assert_eq!(restored_tree(&sandbox_path(&sandbox, &docs)), source_tree(&docs, &[]));
+        println!("  identical: {}", docs.display());
+        assert_eq!(compared + 1, report.items.len());
+
+        fs::remove_dir_all(&result.backup_dir).unwrap();
+        let _ = fs::remove_dir(Path::new(&result.backup_dir).parent().unwrap());
+    }
+
+    /// `cargo test host_winget_version -- --ignored --nocapture` (read-only).
+    #[test]
+    #[ignore = "runs winget on the host"]
+    fn host_winget_version() {
+        println!("winget {}", Winget.version().unwrap());
+    }
+}

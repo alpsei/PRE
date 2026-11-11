@@ -34,6 +34,7 @@ src/                    # UI only, no OS access
   apps.ts               # Applications & Profiles tab (app toggles, profile paths, exclusions)
   storage.ts            # User Data & Storage Tree tab (lazy tree, selection, failsafe risk math)
   backup.ts             # Backup Destination tab (drive pick, plan review, ack, progress)
+  restore.ts            # Restore tab (detection, verify, overwrite ack, dry run/restore, report)
   dom.ts                # DOM helpers, byte formatting, risk badge
   ipc.ts                # typed invoke()/listen() wrappers
   types.ts              # mirrors src-tauri/src/models.rs
@@ -47,7 +48,8 @@ src-tauri/
     scanner/            # registry.rs (HKLM/HKCU uninstall), appdata_map.rs (rule dictionary)
     analyzer.rs         # shared walkdir walk, size/file-count metrics, risk thresholds
     storage.rs          # user shell folders (registry), drives + free space (kernel32 FFI)
-    backup.rs           # plan validation + packaging orchestration, progress events
+    backup.rs           # plan validation + packaging orchestration, progress events, agent self-copy
+    restore.rs          # backup detection, verification, winget installer, extraction, path rules
     compressor.rs       # PFAB zstd blob writer/extractor
     manifest.rs         # backup_manifest.json schema, atomic writer, UTC timestamps
 ```
@@ -55,7 +57,13 @@ src-tauri/
 ## Testing
 - `cargo test`: unit tests (rules, analyzer, blob round trip/corruption/traversal, plan validation, manifest).
 - `cargo test host_smoke -- --ignored --nocapture`: real registry/AppData/drive scan.
-- `PFA_E2E_TARGET=D:\ cargo test host_backup_e2e -- --ignored --nocapture`: real backup to a drive, verified by extraction, then removed.
+- `PFA_E2E_TARGET=D:\ cargo test host_backup_e2e -- --ignored --nocapture`: real backup to a drive, verified by extraction, then removed (`PFA_E2E_KEEP=1` keeps it).
+- `PFA_E2E_TARGET=D:\ cargo test host_backup_restore_e2e -- --ignored --nocapture`: real backup, then full restore into a temp sandbox with a fake installer, compared byte-for-byte with the live sources.
+- `cargo test host_winget_version -- --ignored --nocapture`: read-only winget check.
+
+## Build Notes
+- C: on the dev machine has very little free space (a debug `target/` is ~6 GB). Build with `CARGO_TARGET_DIR=D:\pfa-build-target`.
+- `npm run tauri build -- --no-bundle` produces the portable exe (~5 MB); `npm run tauri build` also makes NSIS/MSI installers.
 
 ## Commands
 - `npm run tauri dev`: run the app with hot reload

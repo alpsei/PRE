@@ -17,6 +17,9 @@ pub struct BackupManifest {
     pub manifest_version: String,
     pub created_at: String,
     pub os: String,
+    /// `%USERPROFILE%` at backup time, used to remap custom paths onto a new profile.
+    #[serde(default)]
+    pub user_profile: Option<String>,
     pub apps: Vec<ManifestApp>,
     pub custom_paths: Vec<ManifestCustomPath>,
     #[serde(default)]
@@ -117,6 +120,7 @@ mod tests {
             manifest_version: MANIFEST_VERSION.into(),
             created_at: "2026-01-01T00:00:00Z".into(),
             os: "Windows".into(),
+            user_profile: Some(r"C:\Users\x".into()),
             apps: vec![ManifestApp {
                 id: Some("Microsoft.VisualStudioCode".into()),
                 name: "VS Code".into(),

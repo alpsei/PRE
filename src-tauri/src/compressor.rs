@@ -93,10 +93,48 @@ pub fn write_blob(
     Ok(stats)
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ExtractStats {
+    pub files: u64,
+    pub bytes: u64,
+    /// Files whose target already existed.
+    pub existing: u64,
+    /// Existing files left untouched because overwriting was off.
+    pub kept: u64,
+}
+
+/// Decodes the whole blob without writing anything: checks the zstd checksum, the archive
+/// structure and every entry path. With `dest`, also counts files that already exist there.
+pub fn verify_blob(
+    blob_path: &Path,
+    dest: Option<&Path>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<ExtractStats> {
+    process_blob(blob_path, dest, None, cancel, on_progress)
+}
+
 /// Unpacks a blob into `dest` (a directory, or the target file path for single-file blobs).
-/// Rejects entries that would escape `dest`. Returns the number of files written.
-#[cfg_attr(not(test), allow(dead_code))] // used by the Phase 4 restore flow
-pub fn extract_blob(blob_path: &Path, dest: &Path) -> io::Result<u64> {
+/// Each file is written to a temp name and renamed into place. The checksum is only known at
+/// the end of the stream, so callers must [`verify_blob`] first.
+pub fn extract_blob(
+    blob_path: &Path,
+    dest: &Path,
+    overwrite: bool,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<ExtractStats> {
+    process_blob(blob_path, Some(dest), Some(overwrite), cancel, on_progress)
+}
+
+/// `write`: `None` = read only, `Some(overwrite)` = extract.
+fn process_blob(
+    blob_path: &Path,
+    dest: Option<&Path>,
+    write: Option<bool>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<ExtractStats> {
     let mut dec = zstd::Decoder::new(File::open(blob_path)?)?;
     let mut header = [0u8; 6];
     dec.read_exact(&mut header)?;
@@ -105,8 +143,10 @@ pub fn extract_blob(blob_path: &Path, dest: &Path) -> io::Result<u64> {
     }
     let root_kind = header[5];
 
-    let mut files = 0;
+    let mut stats = ExtractStats::default();
+    let mut buf = vec![0u8; CHUNK];
     loop {
+        check_cancel(cancel)?;
         let tag = read_u8(&mut dec)?;
         if tag == TAG_END {
             break;
@@ -114,34 +154,91 @@ pub fn extract_blob(blob_path: &Path, dest: &Path) -> io::Result<u64> {
         let mut raw = vec![0u8; read_u32(&mut dec)? as usize];
         dec.read_exact(&mut raw)?;
         let rel = String::from_utf8(raw).map_err(|_| invalid("entry path is not UTF-8"))?;
-        let target = if rel.is_empty() && root_kind == ROOT_FILE {
-            dest.to_path_buf()
-        } else {
-            safe_join(dest, &rel)?
-        };
+        validate_rel(&rel, root_kind)?;
+        let target = dest.map(|d| join_rel(d, &rel));
+
         match tag {
-            TAG_DIR => fs::create_dir_all(&target)?,
+            TAG_DIR => {
+                if let (Some(t), Some(_)) = (&target, write) {
+                    fs::create_dir_all(t)?;
+                }
+            }
             TAG_FILE => {
                 let size = read_u64(&mut dec)?;
                 let mtime = read_u64(&mut dec)?;
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
+                let mut data = (&mut dec).take(size);
+                let exists = target.as_ref().is_some_and(|t| t.exists());
+                stats.existing += u64::from(exists);
+                match (&target, write) {
+                    (Some(t), Some(overwrite)) if overwrite || !exists => {
+                        write_atomic(t, &mut data, mtime, &mut buf, cancel, on_progress)?
+                    }
+                    (Some(_), Some(_)) => {
+                        stats.kept += 1;
+                        drain(&mut data, &mut buf, cancel, on_progress)?;
+                    }
+                    _ => drain(&mut data, &mut buf, cancel, on_progress)?,
                 }
-                let mut file = File::create(&target)?;
-                if io::copy(&mut (&mut dec).take(size), &mut file)? != size {
+                if data.limit() != 0 {
                     return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated blob"));
                 }
-                if mtime > 0 {
-                    let _ = file.set_modified(UNIX_EPOCH + Duration::from_secs(mtime));
-                }
-                files += 1;
+                stats.files += 1;
+                stats.bytes += size;
             }
             _ => return Err(invalid("unknown entry tag")),
         }
     }
     // Read to the end of the frame so zstd verifies the content checksum.
     io::copy(&mut dec, &mut io::sink())?;
-    Ok(files)
+    Ok(stats)
+}
+
+fn write_atomic(
+    target: &Path,
+    data: &mut impl Read,
+    mtime: u64,
+    buf: &mut [u8],
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut tmp = target.as_os_str().to_owned();
+    tmp.push(".pfa-partial");
+    let tmp = PathBuf::from(tmp);
+    let result = (|| {
+        let mut file = File::create(&tmp)?;
+        loop {
+            check_cancel(cancel)?;
+            let n = data.read(buf)?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n])?;
+            on_progress(n as u64);
+        }
+        if mtime > 0 {
+            let _ = file.set_modified(UNIX_EPOCH + Duration::from_secs(mtime));
+        }
+        drop(file);
+        fs::rename(&tmp, target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn drain(data: &mut impl Read, buf: &mut [u8], cancel: &AtomicBool, on_progress: &mut dyn FnMut(u64)) -> io::Result<()> {
+    loop {
+        check_cancel(cancel)?;
+        let n = data.read(buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        on_progress(n as u64);
+    }
 }
 
 fn write_file(
@@ -231,15 +328,26 @@ fn archive_path(root: &Path, path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn safe_join(dest: &Path, rel: &str) -> io::Result<PathBuf> {
-    let mut out = dest.to_path_buf();
+/// Entry paths must stay inside the destination. Only a single-file root may use the empty path.
+fn validate_rel(rel: &str, root_kind: u8) -> io::Result<()> {
+    if rel.is_empty() {
+        return if root_kind == ROOT_FILE { Ok(()) } else { Err(invalid("empty entry path")) };
+    }
     for seg in rel.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['\\', ':']) {
             return Err(invalid("unsafe entry path"));
         }
-        out.push(seg);
     }
-    Ok(out)
+    Ok(())
+}
+
+/// Joins a validated entry path; the empty path is the destination itself.
+fn join_rel(dest: &Path, rel: &str) -> PathBuf {
+    let mut out = dest.to_path_buf();
+    if !rel.is_empty() {
+        out.extend(rel.split('/'));
+    }
+    out
 }
 
 fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
@@ -261,21 +369,18 @@ fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn read_u8(r: &mut impl Read) -> io::Result<u8> {
     let mut b = [0u8; 1];
     r.read_exact(&mut b)?;
     Ok(b[0])
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn read_u32(r: &mut impl Read) -> io::Result<u32> {
     let mut b = [0u8; 4];
     r.read_exact(&mut b)?;
     Ok(u32::from_le_bytes(b))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn read_u64(r: &mut impl Read) -> io::Result<u64> {
     let mut b = [0u8; 8];
     r.read_exact(&mut b)?;
@@ -313,6 +418,38 @@ mod tests {
         write_blob(source, excludes, blob, &AtomicBool::new(false), &mut |_, _| {})
     }
 
+    fn extract(blob: &Path, dest: &Path) -> io::Result<u64> {
+        extract_blob(blob, dest, true, &AtomicBool::new(false), &mut |_| {}).map(|s| s.files)
+    }
+
+    #[test]
+    fn verify_counts_existing_and_keep_mode_preserves_them() {
+        let s = Scratch::new("verify");
+        s.file("src/a.txt", b"from backup");
+        s.file("src/b.txt", b"also from backup");
+        let blob = s.0.join("v.bin");
+        pack(&s.0.join("src"), &[], &blob).unwrap();
+
+        let out = s.0.join("out");
+        s.file("out/a.txt", b"newer local copy");
+        let never = AtomicBool::new(false);
+        let check = verify_blob(&blob, Some(&out), &never, &mut |_| {}).unwrap();
+        assert_eq!((check.files, check.existing), (2, 1));
+        assert!(!out.join("b.txt").exists(), "verify must not write");
+
+        let stats = extract_blob(&blob, &out, false, &never, &mut |_| {}).unwrap();
+        assert_eq!(stats.kept, 1);
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"newer local copy");
+        assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"also from backup");
+
+        extract_blob(&blob, &out, true, &never, &mut |_| {}).unwrap();
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"from backup");
+        let leftovers = fs::read_dir(&out).unwrap().filter(|e| {
+            e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".pfa-partial")
+        });
+        assert_eq!(leftovers.count(), 0);
+    }
+
     #[test]
     fn directory_round_trip_with_excludes() {
         let s = Scratch::new("roundtrip");
@@ -331,7 +468,7 @@ mod tests {
         assert!(stats.skipped.is_empty());
 
         let out = s.0.join("out");
-        assert_eq!(extract_blob(&blob, &out).unwrap(), 2);
+        assert_eq!(extract(&blob, &out).unwrap(), 2);
         assert_eq!(fs::read(out.join("settings.json")).unwrap(), b"{\"theme\":\"dark\"}");
         assert_eq!(fs::read(out.join("nested/deep/big.bin")).unwrap(), big);
         assert!(out.join("empty").is_dir());
@@ -346,7 +483,7 @@ mod tests {
         pack(&s.0.join(".gitconfig"), &[], &blob).unwrap();
 
         let restored = s.0.join("restored.gitconfig");
-        assert_eq!(extract_blob(&blob, &restored).unwrap(), 1);
+        assert_eq!(extract(&blob, &restored).unwrap(), 1);
         assert_eq!(fs::read(restored).unwrap(), b"[user]\n\tname = test\n");
     }
 
@@ -365,7 +502,8 @@ mod tests {
         fs::write(&blob, enc.finish().unwrap()).unwrap();
 
         let out = s.0.join("out");
-        assert!(extract_blob(&blob, &out).is_err());
+        assert!(verify_blob(&blob, None, &AtomicBool::new(false), &mut |_| {}).is_err());
+        assert!(extract(&blob, &out).is_err());
         assert!(!s.0.join("evil.txt").exists());
     }
 
@@ -379,7 +517,7 @@ mod tests {
         let mid = bytes.len() / 2;
         bytes[mid] ^= 0xFF;
         fs::write(&blob, bytes).unwrap();
-        assert!(extract_blob(&blob, &s.0.join("out")).is_err());
+        assert!(verify_blob(&blob, None, &AtomicBool::new(false), &mut |_| {}).is_err());
     }
 
     #[test]

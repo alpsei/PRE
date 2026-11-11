@@ -1,6 +1,6 @@
 //! System scanner: installed-app discovery (Registry) and AppData path mapping.
 
-mod appdata_map;
+pub mod appdata_map;
 #[cfg(windows)]
 mod registry;
 

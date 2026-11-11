@@ -1,3 +1,393 @@
-//! `zstd` blob packaging/unpacking for app configs and custom paths (ADL-0002).
+//! `zstd` blob packaging/unpacking for app profiles and user folders (ADL-0002, ADL-0006).
+//!
+//! Each `.bin` blob is a single zstd frame (with content checksum) wrapping a minimal archive:
+//! ```text
+//! "PFAB" | format version: u8 | root kind: u8 (1 = directory, 2 = single file)
+//! entry*  tag: u8 | path_len: u32 LE | path: UTF-8, '/'-separated, relative to the root
+//!         tag 1 = directory (no payload)
+//!         tag 2 = file      size: u64 LE | mtime: u64 LE (unix secs, 0 = unknown) | `size` bytes
+//! tag 0 = end of archive
+//! ```
+//! A single-file root is stored as one file entry with an empty path.
 
-// TODO(phase-3): stream directory contents into `.bin` blobs with `zstd::stream::Encoder`.
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
+
+use crate::analyzer;
+use crate::models::SkippedFile;
+
+const MAGIC: &[u8; 4] = b"PFAB";
+const FORMAT_VERSION: u8 = 1;
+const ROOT_DIR: u8 = 1;
+const ROOT_FILE: u8 = 2;
+const TAG_END: u8 = 0;
+const TAG_DIR: u8 = 1;
+const TAG_FILE: u8 = 2;
+const ZSTD_LEVEL: i32 = 3;
+const CHUNK: usize = 1 << 20;
+
+pub const CANCELLED: &str = "backup cancelled";
+
+#[derive(Debug, Default)]
+pub struct BlobStats {
+    pub original_bytes: u64,
+    pub compressed_bytes: u64,
+    pub file_count: u64,
+    pub skipped: Vec<SkippedFile>,
+}
+
+/// Packs `source` (directory or single file) into `blob_path`, applying `excludes` like the analyzer.
+/// Locked/unreadable files are recorded in `skipped` rather than failing the blob; write errors and
+/// cancellation (`ErrorKind::Interrupted`) abort it. `on_progress(bytes, files)` receives deltas.
+pub fn write_blob(
+    source: &Path,
+    excludes: &[String],
+    blob_path: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> io::Result<BlobStats> {
+    let is_dir = fs::symlink_metadata(source)?.is_dir();
+    let mut enc = zstd::Encoder::new(BufWriter::new(File::create(blob_path)?), ZSTD_LEVEL)?;
+    enc.include_checksum(true)?;
+    enc.multithread(std::thread::available_parallelism().map_or(1, |n| n.get() as u32))?;
+
+    enc.write_all(MAGIC)?;
+    enc.write_all(&[FORMAT_VERSION, if is_dir { ROOT_DIR } else { ROOT_FILE }])?;
+
+    let mut stats = BlobStats::default();
+    let mut buf = vec![0u8; CHUNK];
+    if is_dir {
+        for item in analyzer::walk(source, excludes) {
+            check_cancel(cancel)?;
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(err) => {
+                    stats.skipped.push(skipped(err.path().unwrap_or(source), &err));
+                    continue;
+                }
+            };
+            let file_type = entry.file_type();
+            if !file_type.is_dir() && !file_type.is_file() {
+                continue; // symlinks and junctions are not followed
+            }
+            let Some(rel) = archive_path(source, entry.path()) else {
+                stats.skipped.push(skipped(entry.path(), "path is not valid Unicode"));
+                continue;
+            };
+            if file_type.is_dir() {
+                write_header(&mut enc, TAG_DIR, &rel)?;
+            } else {
+                write_file(&mut enc, entry.path(), &rel, &mut buf, &mut stats, cancel, on_progress)?;
+            }
+        }
+    } else {
+        write_file(&mut enc, source, "", &mut buf, &mut stats, cancel, on_progress)?;
+    }
+    enc.write_all(&[TAG_END])?;
+    enc.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?.sync_all()?;
+
+    stats.compressed_bytes = fs::metadata(blob_path)?.len();
+    Ok(stats)
+}
+
+/// Unpacks a blob into `dest` (a directory, or the target file path for single-file blobs).
+/// Rejects entries that would escape `dest`. Returns the number of files written.
+#[cfg_attr(not(test), allow(dead_code))] // used by the Phase 4 restore flow
+pub fn extract_blob(blob_path: &Path, dest: &Path) -> io::Result<u64> {
+    let mut dec = zstd::Decoder::new(File::open(blob_path)?)?;
+    let mut header = [0u8; 6];
+    dec.read_exact(&mut header)?;
+    if &header[..4] != MAGIC || header[4] != FORMAT_VERSION {
+        return Err(invalid("not a PFAB v1 blob"));
+    }
+    let root_kind = header[5];
+
+    let mut files = 0;
+    loop {
+        let tag = read_u8(&mut dec)?;
+        if tag == TAG_END {
+            break;
+        }
+        let mut raw = vec![0u8; read_u32(&mut dec)? as usize];
+        dec.read_exact(&mut raw)?;
+        let rel = String::from_utf8(raw).map_err(|_| invalid("entry path is not UTF-8"))?;
+        let target = if rel.is_empty() && root_kind == ROOT_FILE {
+            dest.to_path_buf()
+        } else {
+            safe_join(dest, &rel)?
+        };
+        match tag {
+            TAG_DIR => fs::create_dir_all(&target)?,
+            TAG_FILE => {
+                let size = read_u64(&mut dec)?;
+                let mtime = read_u64(&mut dec)?;
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut file = File::create(&target)?;
+                if io::copy(&mut (&mut dec).take(size), &mut file)? != size {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated blob"));
+                }
+                if mtime > 0 {
+                    let _ = file.set_modified(UNIX_EPOCH + Duration::from_secs(mtime));
+                }
+                files += 1;
+            }
+            _ => return Err(invalid("unknown entry tag")),
+        }
+    }
+    // Read to the end of the frame so zstd verifies the content checksum.
+    io::copy(&mut dec, &mut io::sink())?;
+    Ok(files)
+}
+
+fn write_file(
+    out: &mut impl Write,
+    path: &Path,
+    rel: &str,
+    buf: &mut [u8],
+    stats: &mut BlobStats,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> io::Result<()> {
+    // Open before writing the header so a locked file can be skipped without corrupting the stream.
+    let opened = File::open(path).and_then(|f| f.metadata().map(|m| (f, m)));
+    let (mut file, meta) = match opened {
+        Ok(v) => v,
+        Err(err) => {
+            stats.skipped.push(skipped(path, err));
+            return Ok(());
+        }
+    };
+    let size = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    write_header(out, TAG_FILE, rel)?;
+    out.write_all(&size.to_le_bytes())?;
+    out.write_all(&mtime.to_le_bytes())?;
+
+    let mut remaining = size;
+    let mut read_error = None;
+    while remaining > 0 {
+        check_cancel(cancel)?;
+        let want = (buf.len() as u64).min(remaining) as usize;
+        let n = match file.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                read_error = Some(err);
+                break;
+            }
+        };
+        out.write_all(&buf[..n])?;
+        remaining -= n as u64;
+        on_progress(n as u64, 0);
+    }
+    if remaining > 0 {
+        // The header already promised `size` bytes; pad so the stream stays aligned.
+        let reason = match read_error {
+            Some(err) => format!("read failed mid-file, rest zero-filled: {err}"),
+            None => "file shrank while being read, rest zero-filled".to_string(),
+        };
+        stats.skipped.push(skipped(path, reason));
+        buf.fill(0);
+        while remaining > 0 {
+            let n = (buf.len() as u64).min(remaining) as usize;
+            out.write_all(&buf[..n])?;
+            remaining -= n as u64;
+        }
+    }
+    stats.original_bytes += size;
+    stats.file_count += 1;
+    on_progress(0, 1);
+    Ok(())
+}
+
+fn write_header(out: &mut impl Write, tag: u8, rel: &str) -> io::Result<()> {
+    let len = u32::try_from(rel.len()).map_err(|_| invalid("path too long"))?;
+    out.write_all(&[tag])?;
+    out.write_all(&len.to_le_bytes())?;
+    out.write_all(rel.as_bytes())
+}
+
+/// `path` relative to `root`, '/'-separated; `None` if it is not valid Unicode.
+fn archive_path(root: &Path, path: &Path) -> Option<String> {
+    let parts = path
+        .strip_prefix(root)
+        .ok()?
+        .components()
+        .map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(parts.join("/"))
+}
+
+fn safe_join(dest: &Path, rel: &str) -> io::Result<PathBuf> {
+    let mut out = dest.to_path_buf();
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['\\', ':']) {
+            return Err(invalid("unsafe entry path"));
+        }
+        out.push(seg);
+    }
+    Ok(out)
+}
+
+fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED))
+    } else {
+        Ok(())
+    }
+}
+
+fn skipped(path: &Path, reason: impl std::fmt::Display) -> SkippedFile {
+    SkippedFile {
+        path: path.to_string_lossy().into_owned(),
+        reason: reason.to_string(),
+    }
+}
+
+fn invalid(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn read_u8(r: &mut impl Read) -> io::Result<u8> {
+    let mut b = [0u8; 1];
+    r.read_exact(&mut b)?;
+    Ok(b[0])
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn read_u32(r: &mut impl Read) -> io::Result<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn read_u64(r: &mut impl Read) -> io::Result<u64> {
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("pfa-compressor-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+
+        fn file(&self, rel: &str, data: &[u8]) {
+            let p = self.0.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, data).unwrap();
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn pack(source: &Path, excludes: &[String], blob: &Path) -> io::Result<BlobStats> {
+        write_blob(source, excludes, blob, &AtomicBool::new(false), &mut |_, _| {})
+    }
+
+    #[test]
+    fn directory_round_trip_with_excludes() {
+        let s = Scratch::new("roundtrip");
+        let src = s.0.join("src");
+        let big: Vec<u8> = (0..3 * CHUNK + 17).map(|i| (i % 251) as u8).collect();
+        s.file("src/settings.json", b"{\"theme\":\"dark\"}");
+        s.file("src/nested/deep/big.bin", &big);
+        s.file("src/Cache/junk", b"regenerated");
+        fs::create_dir_all(src.join("empty")).unwrap();
+
+        let blob = s.0.join("test.bin");
+        let stats = pack(&src, &["cache".into()], &blob).unwrap();
+        assert_eq!(stats.file_count, 2);
+        assert_eq!(stats.original_bytes, 16 + big.len() as u64);
+        assert!(stats.compressed_bytes < stats.original_bytes);
+        assert!(stats.skipped.is_empty());
+
+        let out = s.0.join("out");
+        assert_eq!(extract_blob(&blob, &out).unwrap(), 2);
+        assert_eq!(fs::read(out.join("settings.json")).unwrap(), b"{\"theme\":\"dark\"}");
+        assert_eq!(fs::read(out.join("nested/deep/big.bin")).unwrap(), big);
+        assert!(out.join("empty").is_dir());
+        assert!(!out.join("Cache").exists());
+    }
+
+    #[test]
+    fn single_file_round_trip() {
+        let s = Scratch::new("single");
+        s.file(".gitconfig", b"[user]\n\tname = test\n");
+        let blob = s.0.join("git.bin");
+        pack(&s.0.join(".gitconfig"), &[], &blob).unwrap();
+
+        let restored = s.0.join("restored.gitconfig");
+        assert_eq!(extract_blob(&blob, &restored).unwrap(), 1);
+        assert_eq!(fs::read(restored).unwrap(), b"[user]\n\tname = test\n");
+    }
+
+    #[test]
+    fn rejects_path_traversal_entries() {
+        let s = Scratch::new("traversal");
+        let mut enc = zstd::Encoder::new(Vec::new(), ZSTD_LEVEL).unwrap();
+        enc.write_all(MAGIC).unwrap();
+        enc.write_all(&[FORMAT_VERSION, ROOT_DIR]).unwrap();
+        write_header(&mut enc, TAG_FILE, "../evil.txt").unwrap();
+        enc.write_all(&1u64.to_le_bytes()).unwrap();
+        enc.write_all(&0u64.to_le_bytes()).unwrap();
+        enc.write_all(b"x").unwrap();
+        enc.write_all(&[TAG_END]).unwrap();
+        let blob = s.0.join("evil.bin");
+        fs::write(&blob, enc.finish().unwrap()).unwrap();
+
+        let out = s.0.join("out");
+        assert!(extract_blob(&blob, &out).is_err());
+        assert!(!s.0.join("evil.txt").exists());
+    }
+
+    #[test]
+    fn detects_corruption() {
+        let s = Scratch::new("corrupt");
+        s.file("src/a.txt", &[7u8; 4096]);
+        let blob = s.0.join("a.bin");
+        pack(&s.0.join("src"), &[], &blob).unwrap();
+        let mut bytes = fs::read(&blob).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xFF;
+        fs::write(&blob, bytes).unwrap();
+        assert!(extract_blob(&blob, &s.0.join("out")).is_err());
+    }
+
+    #[test]
+    fn cancellation_aborts() {
+        let s = Scratch::new("cancel");
+        s.file("src/a.txt", b"data");
+        let err = write_blob(&s.0.join("src"), &[], &s.0.join("c.bin"), &AtomicBool::new(true), &mut |_, _| {})
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    }
+}

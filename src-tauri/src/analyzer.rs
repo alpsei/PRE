@@ -7,11 +7,46 @@ use std::path::{Component, Path};
 
 use walkdir::WalkDir;
 
-use crate::models::DirectoryNode;
+use crate::models::{DirectoryNode, RiskThresholds};
 
-/// Walks `path` once and returns its totals plus one node per immediate subdirectory.
-/// Directories whose name matches `excludes` (case-insensitive) are skipped at any depth.
-/// Symlinks and junctions are not followed.
+pub const RISK_THRESHOLDS: RiskThresholds = RiskThresholds {
+    large_dir_bytes: 1 << 30, // 1 GiB
+    large_dir_files: 5_000,
+};
+
+/// Folders directly under any drive root that Windows manages itself.
+const ANY_DRIVE_SYSTEM_DIRS: &[&str] = &["$Recycle.Bin", "System Volume Information"];
+
+/// Folders directly under the system drive root that a reinstall recreates.
+const SYSTEM_DRIVE_DIRS: &[&str] = &[
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+    "Recovery",
+    "PerfLogs",
+    "$WinREAgent",
+    "$Windows.~BT",
+    "$Windows.~WS",
+    "Config.Msi",
+    "MSOCache",
+];
+
+/// The one walk used by both size analysis and packaging, so estimates match what gets written.
+/// Directories whose name matches `excludes` (case-insensitive) are pruned at any depth;
+/// symlinks and junctions are reported but never followed.
+pub fn walk<'a>(
+    root: &Path,
+    excludes: &'a [String],
+) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> + use<'a> {
+    WalkDir::new(root)
+        .min_depth(1)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(move |e| !(e.file_type().is_dir() && is_excluded(&e.file_name().to_string_lossy(), excludes)))
+}
+
+/// Walks `path` once (see [`walk`]) and returns its totals plus one node per immediate subdirectory.
 pub fn analyze_directory(path: &str, excludes: &[String]) -> Result<DirectoryNode, String> {
     let root_path = Path::new(path);
     let meta = fs::symlink_metadata(root_path).map_err(|e| format!("cannot read {path}: {e}"))?;
@@ -23,13 +58,7 @@ pub fn analyze_directory(path: &str, excludes: &[String]) -> Result<DirectoryNod
     }
 
     let mut children: HashMap<OsString, DirectoryNode> = HashMap::new();
-    let walker = WalkDir::new(root_path)
-        .min_depth(1)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| !(e.file_type().is_dir() && is_excluded(&e.file_name().to_string_lossy(), excludes)));
-
-    for item in walker {
+    for item in walk(root_path, excludes) {
         let entry = match item {
             Ok(entry) => entry,
             Err(err) => {
@@ -92,8 +121,28 @@ fn top_level(root: &Path, path: &Path) -> Option<OsString> {
     }
 }
 
+fn is_system_managed(path: &Path) -> bool {
+    let (Some(name), Some(parent)) = (path.file_name().and_then(|n| n.to_str()), path.parent()) else {
+        return false;
+    };
+    if parent.parent().is_some() {
+        return false; // only folders directly under a drive root
+    }
+    let listed = |dirs: &[&str]| dirs.iter().any(|d| d.eq_ignore_ascii_case(name));
+    if listed(ANY_DRIVE_SYSTEM_DIRS) {
+        return true;
+    }
+    let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let on_system_drive = parent
+        .to_string_lossy()
+        .get(..system_drive.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(&system_drive));
+    on_system_drive && listed(SYSTEM_DRIVE_DIRS)
+}
+
 fn new_node(path: &Path, is_dir: bool) -> DirectoryNode {
     DirectoryNode {
+        system_managed: is_dir && is_system_managed(path),
         path: path.to_string_lossy().into_owned(),
         name: path
             .file_name()
@@ -184,5 +233,16 @@ mod tests {
         assert_eq!((node.size_bytes, node.file_count), (42, 1));
 
         assert!(analyze_directory(&format!("{}\\nope", t.path()), &[]).is_err());
+    }
+
+    #[test]
+    fn only_os_folders_at_a_drive_root_are_system_managed() {
+        let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        assert!(is_system_managed(Path::new(&format!("{sys}\\Windows"))));
+        assert!(is_system_managed(Path::new(&format!("{sys}\\program files"))));
+        assert!(is_system_managed(Path::new("Z:\\$Recycle.Bin")));
+        assert!(!is_system_managed(Path::new("Z:\\Windows")));
+        assert!(!is_system_managed(Path::new(&format!("{sys}\\Users"))));
+        assert!(!is_system_managed(Path::new(&format!("{sys}\\data\\Windows"))));
     }
 }

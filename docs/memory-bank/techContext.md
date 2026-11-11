@@ -14,7 +14,7 @@
 ## Approved Dependencies
 ### Rust crates
 - `tauri` (v2), `tauri-build` (v2)
-- `zstd` (high-performance binary compression)
+- `zstd` (high-performance binary compression; `zstdmt` feature for multithreaded encoding)
 - `winreg` (Windows Registry scanning for installed software; Windows-only target dependency)
 - `serde` / `serde_json` (manifest validation and IPC payload handling)
 - `walkdir` (filesystem scanning and directory metrics)
@@ -30,8 +30,12 @@ Anything else needs explicit user approval (CLAUDE.md rule 3).
 ```
 index.html, vite.config.ts, tsconfig.json, package.json
 src/                    # UI only, no OS access
-  main.ts               # tab shell + event wiring
-  ipc.ts                # typed invoke() wrappers
+  main.ts               # tab shell + init
+  apps.ts               # Applications & Profiles tab (app toggles, profile paths, exclusions)
+  storage.ts            # User Data & Storage Tree tab (lazy tree, selection, failsafe risk math)
+  backup.ts             # Backup Destination tab (drive pick, plan review, ack, progress)
+  dom.ts                # DOM helpers, byte formatting, risk badge
+  ipc.ts                # typed invoke()/listen() wrappers
   types.ts              # mirrors src-tauri/src/models.rs
   styles.css            # Tailwind entry
 src-tauri/
@@ -41,10 +45,17 @@ src-tauri/
     commands.rs         # thin IPC handlers
     models.rs           # IPC payload types
     scanner/            # registry.rs (HKLM/HKCU uninstall), appdata_map.rs (rule dictionary)
-    analyzer.rs         # walkdir size/file-count metrics
-    compressor.rs       # zstd blob packaging
-    manifest.rs         # backup_manifest.json schema
+    analyzer.rs         # shared walkdir walk, size/file-count metrics, risk thresholds
+    storage.rs          # user shell folders (registry), drives + free space (kernel32 FFI)
+    backup.rs           # plan validation + packaging orchestration, progress events
+    compressor.rs       # PFAB zstd blob writer/extractor
+    manifest.rs         # backup_manifest.json schema, atomic writer, UTC timestamps
 ```
+
+## Testing
+- `cargo test`: unit tests (rules, analyzer, blob round trip/corruption/traversal, plan validation, manifest).
+- `cargo test host_smoke -- --ignored --nocapture`: real registry/AppData/drive scan.
+- `PFA_E2E_TARGET=D:\ cargo test host_backup_e2e -- --ignored --nocapture`: real backup to a drive, verified by extraction, then removed.
 
 ## Commands
 - `npm run tauri dev`: run the app with hot reload

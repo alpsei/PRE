@@ -18,28 +18,116 @@
       <nav class="flex gap-1 border-b border-slate-800 px-6" role="tablist">
         <button data-tab="apps" role="tab">Applications &amp; Profiles</button>
         <button data-tab="storage" role="tab">User Data &amp; Storage Tree</button>
+        <button data-tab="backup" role="tab">Backup Destination</button>
       </nav>
 
       <main class="flex-1 overflow-auto p-6">
+        <!-- Applications & Profiles -->
         <section data-panel="apps" class="space-y-4">
-          <button id="scan-apps" class="rounded bg-sky-600 px-4 py-2 text-sm font-medium hover:bg-sky-500">
-            Scan installed apps
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              id="apps-filter"
+              placeholder="Filter apps…"
+              class="w-64 rounded border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
+            />
+            <button id="apps-select-mapped" class="rounded border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800">
+              Select recognized
+            </button>
+            <button id="apps-select-none" class="rounded border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800">
+              Select none
+            </button>
+            <button id="scan-apps" class="ml-auto rounded bg-sky-600 px-4 py-2 text-sm font-medium hover:bg-sky-500">
+              Rescan
+            </button>
+          </div>
           <p id="apps-status" class="text-sm text-slate-400"></p>
           <ul id="apps-list" class="divide-y divide-slate-800 rounded border border-slate-800"></ul>
         </section>
 
-        <section data-panel="storage" class="hidden space-y-4">
-          <form id="analyze-form" class="flex gap-2">
-            <input
-              id="analyze-path"
-              placeholder="C:\Users\..."
-              class="flex-1 rounded border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
-            />
-            <button class="rounded bg-sky-600 px-4 py-2 text-sm font-medium hover:bg-sky-500">Analyze</button>
-          </form>
-          <p id="analyze-status" class="text-sm text-slate-400"></p>
-          <ul id="analyze-list" class="divide-y divide-slate-800 rounded border border-slate-800"></ul>
+        <!-- User Data & Storage Tree -->
+        <section data-panel="storage" class="hidden space-y-5">
+          <div id="storage-risk-banner" class="hidden rounded border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"></div>
+          <p id="risk-threshold-note" class="text-xs text-slate-500"></p>
+
+          <div>
+            <h2 class="mb-2 text-sm font-semibold text-slate-300">User folders</h2>
+            <ul id="tree-folders" class="rounded border border-slate-800 py-1"></ul>
+          </div>
+
+          <div>
+            <h2 class="mb-2 text-sm font-semibold text-slate-300">Custom folders</h2>
+            <form id="custom-folder-form" class="mb-2 flex gap-2">
+              <input
+                id="custom-folder-path"
+                placeholder="D:\datasets"
+                class="flex-1 rounded border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
+              />
+              <button class="rounded border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800">Add folder</button>
+            </form>
+            <p id="custom-folder-error" class="mb-2 text-xs text-red-400"></p>
+            <ul id="tree-custom" class="rounded border border-slate-800 py-1 empty:hidden"></ul>
+          </div>
+
+          <div>
+            <h2 class="mb-1 text-sm font-semibold text-slate-300">Drives</h2>
+            <p class="mb-2 text-xs text-slate-500">Drives are analyzed when expanded; a full drive can take a while.</p>
+            <ul id="tree-drives" class="rounded border border-slate-800 py-1"></ul>
+          </div>
+        </section>
+
+        <!-- Backup Destination -->
+        <section data-panel="backup" class="hidden space-y-5">
+          <p id="selection-summary" class="text-sm text-slate-300"></p>
+
+          <div>
+            <div class="mb-2 flex items-center justify-between">
+              <h2 class="text-sm font-semibold text-slate-300">Destination drive</h2>
+              <button id="refresh-drives" class="text-xs text-sky-400 hover:underline">Refresh</button>
+            </div>
+            <ul id="drive-list" class="divide-y divide-slate-800 rounded border border-slate-800"></ul>
+            <p class="mt-2 text-xs text-slate-500">
+              A clean Windows install can delete every partition on the system disk. An external drive is the safest
+              destination. Close browsers and other apps first so their files are not locked.
+            </p>
+          </div>
+
+          <div id="risk-review" class="hidden space-y-2 rounded border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+            <p class="font-medium">These folders contain large amounts of data that is NOT selected and will be lost after formatting:</p>
+            <ul id="risk-review-list" class="space-y-1"></ul>
+            <label class="flex items-center gap-2 pt-1">
+              <input id="risk-ack" type="checkbox" class="accent-amber-500" />
+              I reviewed these folders and want to leave them out of the backup.
+            </label>
+          </div>
+
+          <div class="space-y-3">
+            <button id="review-plan" class="rounded border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800 disabled:opacity-50">
+              Review plan
+            </button>
+            <p id="plan-status" class="text-sm text-slate-400"></p>
+            <div id="plan" class="space-y-3"></div>
+          </div>
+
+          <div class="flex items-center gap-3">
+            <button
+              id="start-backup"
+              class="rounded bg-sky-600 px-5 py-2 text-sm font-medium hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Start backup
+            </button>
+            <button id="cancel-backup" class="hidden rounded border border-red-500/60 px-4 py-2 text-sm text-red-300 hover:bg-red-500/10">
+              Cancel
+            </button>
+            <span id="start-hint" class="text-xs text-slate-400"></span>
+          </div>
+
+          <div id="progress" class="hidden space-y-1">
+            <div class="h-2 overflow-hidden rounded bg-slate-800">
+              <div id="progress-fill" class="h-full bg-sky-500 transition-[width]" style="width: 0%"></div>
+            </div>
+            <p id="progress-text" class="text-xs text-slate-400"></p>
+          </div>
+          <div id="result"></div>
         </section>
       </main>
     </div>

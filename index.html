@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Post-Format Agent</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+
+  <body class="h-screen bg-slate-950 text-slate-100 antialiased">
+    <div class="flex h-full flex-col">
+      <header class="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+        <h1 class="text-lg font-semibold">Post-Format Agent</h1>
+        <span id="agent-info" class="text-xs text-slate-400"></span>
+      </header>
+
+      <nav class="flex gap-1 border-b border-slate-800 px-6" role="tablist">
+        <button data-tab="apps" role="tab">Applications &amp; Profiles</button>
+        <button data-tab="storage" role="tab">User Data &amp; Storage Tree</button>
+      </nav>
+
+      <main class="flex-1 overflow-auto p-6">
+        <section data-panel="apps" class="space-y-4">
+          <button id="scan-apps" class="rounded bg-sky-600 px-4 py-2 text-sm font-medium hover:bg-sky-500">
+            Scan installed apps
+          </button>
+          <p id="apps-status" class="text-sm text-slate-400"></p>
+          <ul id="apps-list" class="divide-y divide-slate-800 rounded border border-slate-800"></ul>
+        </section>
+
+        <section data-panel="storage" class="hidden space-y-4">
+          <form id="analyze-form" class="flex gap-2">
+            <input
+              id="analyze-path"
+              placeholder="C:\Users\..."
+              class="flex-1 rounded border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
+            />
+            <button class="rounded bg-sky-600 px-4 py-2 text-sm font-medium hover:bg-sky-500">Analyze</button>
+          </form>
+          <p id="analyze-status" class="text-sm text-slate-400"></p>
+          <ul id="analyze-list" class="divide-y divide-slate-800 rounded border border-slate-800"></ul>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "packages": [
+    {"name": "Visual Studio Code", "category": "dev", "winget": "Microsoft.VisualStudioCode", "pacman": "code", "flatpak": "com.visualstudio.code", "note": "apt/dnf need Microsoft's repository; the Flatpak works on every distribution."},
+    {"name": "Git", "category": "dev", "winget": "Git.Git", "apt": "git", "dnf": "git", "pacman": "git"},
+    {"name": "GitHub CLI", "category": "dev", "winget": "GitHub.cli", "apt": "gh", "dnf": "gh", "pacman": "github-cli"},
+    {"name": "Node.js", "category": "dev", "winget": "OpenJS.NodeJS", "winget_aliases": ["OpenJS.NodeJS.LTS"], "apt": "nodejs", "dnf": "nodejs", "pacman": "nodejs"},
+    {"name": "Python 3", "category": "dev", "winget": "Python.Python.3.12", "winget_aliases": ["Python.Python.3.11", "Python.Python.3.13"], "apt": "python3", "dnf": "python3", "pacman": "python"},
+    {"name": "Rustup", "category": "dev", "winget": "Rustlang.Rustup", "dnf": "rustup", "pacman": "rustup", "note": "On Ubuntu/Debian install rustup from https://rustup.rs."},
+    {"name": "Go", "category": "dev", "winget": "GoLang.Go", "apt": "golang-go", "dnf": "golang", "pacman": "go"},
+    {"name": ".NET SDK 8", "category": "dev", "winget": "Microsoft.DotNet.SDK.8", "apt": "dotnet-sdk-8.0", "dnf": "dotnet-sdk-8.0", "pacman": "dotnet-sdk-8.0"},
+    {"name": "Docker Desktop", "category": "dev", "winget": "Docker.DockerDesktop", "alt_linux": [
+      {"kind": "apt", "target": "docker.io", "note": "Docker Engine"},
+      {"kind": "dnf", "target": "podman", "note": "Podman is Fedora's Docker-compatible engine"},
+      {"kind": "pacman", "target": "docker", "note": "Docker Engine"}]},
+    {"name": "Neovim", "category": "dev", "winget": "Neovim.Neovim", "apt": "neovim", "dnf": "neovim", "pacman": "neovim"},
+    {"name": "Vim", "category": "dev", "winget": "vim.vim", "apt": "vim", "dnf": "vim-enhanced", "pacman": "vim"},
+    {"name": "IntelliJ IDEA Community", "category": "dev", "winget": "JetBrains.IntelliJIDEA.Community", "flatpak": "com.jetbrains.IntelliJ-IDEA-Community"},
+    {"name": "PyCharm Community", "category": "dev", "winget": "JetBrains.PyCharm.Community", "pacman": "pycharm-community-edition", "flatpak": "com.jetbrains.PyCharm-Community"},
+    {"name": "Postman", "category": "dev", "winget": "Postman.Postman", "flatpak": "com.getpostman.Postman"},
+    {"name": "DBeaver Community", "category": "dev", "winget": "dbeaver.dbeaver", "pacman": "dbeaver", "flatpak": "io.dbeaver.DBeaverCommunity"},
+    {"name": "Godot Engine", "category": "dev", "winget": "GodotEngine.GodotEngine", "dnf": "godot", "pacman": "godot", "flatpak": "org.godotengine.Godot"},
+    {"name": "PuTTY", "category": "dev", "winget": "PuTTY.PuTTY", "apt": "putty", "dnf": "putty", "pacman": "putty"},
+    {"name": "WinSCP", "category": "dev", "winget": "WinSCP.WinSCP", "alt_linux": [
+      {"kind": "flatpak", "target": "org.filezillaproject.Filezilla", "note": "FileZilla handles SFTP/SCP"}]},
+    {"name": "Oracle VirtualBox", "category": "dev", "winget": "Oracle.VirtualBox", "apt": "virtualbox", "pacman": "virtualbox"},
+    {"name": "Visual Studio 2022", "category": "dev", "winget": "Microsoft.VisualStudio.2022.Community", "alt_linux": [
+      {"kind": "flatpak", "target": "com.visualstudio.code", "note": "Visual Studio is Windows-only; VS Code runs on Linux"}]},
+    {"name": "PowerToys", "category": "utility", "winget": "Microsoft.PowerToys", "note": "Windows-only; there is no Linux build."},
+    {"name": "Windows Terminal", "category": "utility", "winget": "Microsoft.WindowsTerminal", "alt_linux": [
+      {"kind": "apt", "target": "gnome-terminal"},
+      {"kind": "dnf", "target": "gnome-terminal"},
+      {"kind": "pacman", "target": "gnome-terminal"}]},
+    {"name": "Visual C++ Redistributable 2015-2022 (x64)", "category": "runtime", "winget": "Microsoft.VCRedist.2015+.x64", "note": "Windows runtime libraries; not needed on Linux."},
+    {"name": "Sysinternals Process Explorer", "category": "utility", "winget": "Microsoft.Sysinternals.ProcessExplorer", "alt_linux": [
+      {"kind": "apt", "target": "htop"}, {"kind": "dnf", "target": "htop"}, {"kind": "pacman", "target": "htop"}]},
+    {"name": "Notepad++", "category": "utility", "winget": "Notepad++.Notepad++", "alt_linux": [
+      {"kind": "flatpak", "target": "org.kde.kate", "note": "Kate is a native editor with similar features"},
+      {"kind": "wine", "target": "Notepad++ via Wine or Bottles", "note": "runs the Windows build"}]},
+    {"name": "7-Zip", "category": "utility", "winget": "7zip.7zip", "apt": "p7zip-full", "dnf": "p7zip", "pacman": "7zip"},
+    {"name": "Everything", "category": "utility", "winget": "voidtools.Everything", "alt_linux": [
+      {"kind": "apt", "target": "catfish"}, {"kind": "dnf", "target": "catfish"}, {"kind": "pacman", "target": "catfish"}]},
+    {"name": "ShareX", "category": "utility", "winget": "ShareX.ShareX", "alt_linux": [
+      {"kind": "flatpak", "target": "org.flameshot.Flameshot", "note": "screenshots and annotation"}]},
+    {"name": "Rufus", "category": "utility", "winget": "Rufus.Rufus", "alt_linux": [
+      {"kind": "apt", "target": "gnome-disk-utility", "note": "Disks can write images to USB drives"},
+      {"kind": "dnf", "target": "gnome-disk-utility"}, {"kind": "pacman", "target": "gnome-disk-utility"}]},
+    {"name": "balenaEtcher", "category": "utility", "winget": "Balena.Etcher", "alt_linux": [
+      {"kind": "web", "target": "https://etcher.balena.io", "note": "AppImage download"}]},
+    {"name": "CPU-Z", "category": "utility", "winget": "CPUID.CPU-Z", "alt_linux": [
+      {"kind": "apt", "target": "cpu-x", "note": "CPU-X shows the same information"}]},
+    {"name": "KeePassXC", "category": "utility", "winget": "KeePassXCTeam.KeePassXC", "apt": "keepassxc", "dnf": "keepassxc", "pacman": "keepassxc", "flatpak": "org.keepassxc.KeePassXC"},
+    {"name": "Bitwarden", "category": "utility", "winget": "Bitwarden.Bitwarden", "flatpak": "com.bitwarden.desktop", "pacman": "bitwarden"},
+    {"name": "qBittorrent", "category": "utility", "winget": "qBittorrent.qBittorrent", "apt": "qbittorrent", "dnf": "qbittorrent", "pacman": "qbittorrent", "flatpak": "org.qbittorrent.qBittorrent"},
+    {"name": "FileZilla", "category": "utility", "winget": "TimKosse.FileZilla.Client", "apt": "filezilla", "dnf": "filezilla", "pacman": "filezilla", "flatpak": "org.filezillaproject.Filezilla"},
+    {"name": "Mozilla Firefox", "category": "browser", "winget": "Mozilla.Firefox", "apt": "firefox", "dnf": "firefox", "pacman": "firefox", "flatpak": "org.mozilla.firefox"},
+    {"name": "Google Chrome", "category": "browser", "winget": "Google.Chrome", "flatpak": "com.google.Chrome"},
+    {"name": "Brave", "category": "browser", "winget": "Brave.Brave", "flatpak": "com.brave.Browser"},
+    {"name": "Microsoft Edge", "category": "browser", "winget": "Microsoft.Edge", "flatpak": "com.microsoft.Edge"},
+    {"name": "Vivaldi", "category": "browser", "winget": "Vivaldi.Vivaldi", "flatpak": "com.vivaldi.Vivaldi"},
+    {"name": "Mozilla Thunderbird", "category": "communication", "winget": "Mozilla.Thunderbird", "apt": "thunderbird", "dnf": "thunderbird", "pacman": "thunderbird", "flatpak": "org.mozilla.Thunderbird"},
+    {"name": "Discord", "category": "communication", "winget": "Discord.Discord", "pacman": "discord", "flatpak": "com.discordapp.Discord"},
+    {"name": "Telegram Desktop", "category": "communication", "winget": "Telegram.TelegramDesktop", "apt": "telegram-desktop", "dnf": "telegram-desktop", "pacman": "telegram-desktop", "flatpak": "org.telegram.desktop"},
+    {"name": "Signal", "category": "communication", "winget": "OpenWhisperSystems.Signal", "flatpak": "org.signal.Signal"},
+    {"name": "Slack", "category": "communication", "winget": "SlackTechnologies.Slack", "flatpak": "com.slack.Slack"},
+    {"name": "Zoom", "category": "communication", "winget": "Zoom.Zoom", "flatpak": "us.zoom.Zoom"},
+    {"name": "VLC media player", "category": "media", "winget": "VideoLAN.VLC", "apt": "vlc", "dnf": "vlc", "pacman": "vlc", "flatpak": "org.videolan.VLC"},
+    {"name": "OBS Studio", "category": "media", "winget": "OBSProject.OBSStudio", "apt": "obs-studio", "dnf": "obs-studio", "pacman": "obs-studio", "flatpak": "com.obsproject.Studio"},
+    {"name": "HandBrake", "category": "media", "winget": "HandBrake.HandBrake", "apt": "handbrake", "pacman": "handbrake", "flatpak": "fr.handbrake.ghb"},
+    {"name": "Audacity", "category": "media", "winget": "Audacity.Audacity", "apt": "audacity", "pacman": "audacity", "flatpak": "org.audacityteam.Audacity"},
+    {"name": "Spotify", "category": "media", "winget": "Spotify.Spotify", "flatpak": "com.spotify.Client"},
+    {"name": "Kdenlive", "category": "media", "winget": "KDE.Kdenlive", "apt": "kdenlive", "dnf": "kdenlive", "pacman": "kdenlive", "flatpak": "org.kde.kdenlive"},
+    {"name": "Shotcut", "category": "media", "winget": "Meltytech.Shotcut", "flatpak": "org.shotcut.Shotcut"},
+    {"name": "DaVinci Resolve", "category": "media", "winget": "BlackmagicDesign.DaVinciResolve", "alt_linux": [
+      {"kind": "web", "target": "https://www.blackmagicdesign.com/products/davinciresolve", "note": "official Linux installer (manual download)"}]},
+    {"name": "Blender", "category": "creative", "winget": "BlenderFoundation.Blender", "apt": "blender", "dnf": "blender", "pacman": "blender", "flatpak": "org.blender.Blender"},
+    {"name": "GIMP", "category": "creative", "winget": "GIMP.GIMP", "apt": "gimp", "dnf": "gimp", "pacman": "gimp", "flatpak": "org.gimp.GIMP"},
+    {"name": "Inkscape", "category": "creative", "winget": "Inkscape.Inkscape", "apt": "inkscape", "dnf": "inkscape", "pacman": "inkscape", "flatpak": "org.inkscape.Inkscape"},
+    {"name": "Krita", "category": "creative", "winget": "KDE.Krita", "apt": "krita", "dnf": "krita", "pacman": "krita", "flatpak": "org.kde.krita"},
+    {"name": "Aseprite", "category": "creative", "winget": "Aseprite.Aseprite", "pacman": "aseprite", "note": "Other distributions must build Aseprite from source; LibreSprite is a free fork."},
+    {"name": "Paint.NET", "category": "creative", "winget": "dotPDN.PaintDotNet", "alt_linux": [
+      {"kind": "flatpak", "target": "com.github.PintaProject.Pinta", "note": "Pinta is inspired by Paint.NET"},
+      {"kind": "apt", "target": "pinta"}, {"kind": "dnf", "target": "pinta"}, {"kind": "pacman", "target": "pinta"}]},
+    {"name": "Figma", "category": "creative", "winget": "Figma.Figma", "alt_linux": [
+      {"kind": "web", "target": "https://www.figma.com", "note": "use the web app"}]},
+    {"name": "Adobe Acrobat Reader", "category": "office", "winget": "Adobe.Acrobat.Reader.64-bit", "alt_linux": [
+      {"kind": "flatpak", "target": "org.gnome.Evince", "note": "PDF viewer"}]},
+    {"name": "LibreOffice", "category": "office", "winget": "TheDocumentFoundation.LibreOffice", "apt": "libreoffice", "dnf": "libreoffice", "pacman": "libreoffice-fresh", "flatpak": "org.libreoffice.LibreOffice"},
+    {"name": "Microsoft Office", "category": "office", "winget": "Microsoft.Office", "alt_linux": [
+      {"kind": "flatpak", "target": "org.libreoffice.LibreOffice", "note": "opens .docx/.xlsx/.pptx"},
+      {"kind": "web", "target": "https://www.office.com", "note": "Microsoft 365 for the web"}]},
+    {"name": "Obsidian", "category": "office", "winget": "Obsidian.Obsidian", "flatpak": "md.obsidian.Obsidian"},
+    {"name": "Notion", "category": "office", "winget": "Notion.Notion", "alt_linux": [
+      {"kind": "web", "target": "https://www.notion.so", "note": "use the web app"}]},
+    {"name": "Steam", "category": "games", "winget": "Valve.Steam", "apt": "steam-installer", "dnf": "steam", "pacman": "steam", "flatpak": "com.valvesoftware.Steam"},
+    {"name": "Prism Launcher", "category": "games", "winget": "PrismLauncher.PrismLauncher", "pacman": "prismlauncher", "flatpak": "org.prismlauncher.PrismLauncher"},
+    {"name": "RetroArch", "category": "games", "winget": "Libretro.RetroArch", "apt": "retroarch", "dnf": "retroarch", "pacman": "retroarch", "flatpak": "org.libretro.RetroArch"},
+    {"name": "Epic Games Launcher", "category": "games", "winget": "EpicGames.EpicGamesLauncher", "alt_linux": [
+      {"kind": "flatpak", "target": "com.heroicgameslauncher.hgl", "note": "Heroic Games Launcher"}]},
+    {"name": "GOG Galaxy", "category": "games", "winget": "GOG.Galaxy", "alt_linux": [
+      {"kind": "flatpak", "target": "com.heroicgameslauncher.hgl", "note": "Heroic Games Launcher"}]},
+
+    {"name": "GNOME Tweaks", "category": "linux-only", "apt": "gnome-tweaks", "dnf": "gnome-tweaks", "pacman": "gnome-tweaks"},
+    {"name": "Timeshift", "category": "linux-only", "apt": "timeshift", "dnf": "timeshift", "pacman": "timeshift", "alt_windows": [
+      {"kind": "winget", "target": "AOMEI.BackupperStandard", "note": "similar system backup tool"}]},
+    {"name": "htop", "category": "linux-only", "apt": "htop", "dnf": "htop", "pacman": "htop", "alt_windows": [
+      {"kind": "winget", "target": "Microsoft.Sysinternals.ProcessExplorer"}]},
+    {"name": "build-essential", "category": "linux-only", "apt": "build-essential", "alt_windows": [
+      {"kind": "winget", "target": "Microsoft.VisualStudio.2022.BuildTools", "note": "MSVC compiler toolchain"}]},
+    {"name": "Wine", "category": "linux-only", "apt": "wine", "dnf": "wine", "pacman": "wine", "note": "Runs Windows programs on Linux; not needed on Windows."},
+    {"name": "tmux", "category": "linux-only", "apt": "tmux", "dnf": "tmux", "pacman": "tmux", "alt_windows": [
+      {"kind": "winget", "target": "Microsoft.WindowsTerminal", "note": "tabs and panes; or use tmux inside WSL"}]},
+    {"name": "Flatpak", "category": "linux-only", "apt": "flatpak", "dnf": "flatpak", "pacman": "flatpak", "note": "Linux package format; not needed on Windows."}
+  ]
+}

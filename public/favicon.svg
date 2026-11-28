@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="PRE: a recovery drive inside a shield, with a verified check">
+  <!-- PRE icon source. Palette: ink blue #2B4C7E, verified green #2E7D5B, sheet #FAFAF8, hairline #D6D4CD. -->
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="#FAFAF8" stroke="#D6D4CD" stroke-width="10"/>
+
+  <!-- shield -->
+  <path d="M512 176 L772 262 V516 C772 676 662 790 512 858 C362 790 252 676 252 516 V262 Z" fill="#2B4C7E"/>
+
+  <!-- recovery drive -->
+  <rect x="352" y="352" width="320" height="236" rx="44" fill="#FAFAF8"/>
+  <rect x="396" y="510" width="168" height="26" rx="13" fill="#2B4C7E"/>
+  <circle cx="620" cy="523" r="19" fill="#2E7D5B"/>
+
+  <!-- verified badge -->
+  <circle cx="704" cy="708" r="168" fill="#FAFAF8"/>
+  <circle cx="704" cy="708" r="132" fill="#2E7D5B"/>
+  <path d="M638 708 L686 758 L778 650" fill="none" stroke="#FAFAF8" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

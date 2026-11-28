@@ -1,6 +1,6 @@
-// User Data & Storage Tree tab: lazy folder tree, folder selection and the failsafe
-// risk warnings for large unselected folders (CLAUDE.md rule 4).
-import { $, el, formatBytes, formatCount, riskBadge } from "./dom";
+// Folder tree for step 1: lazy folder tree, folder selection and the failsafe risk warnings for
+// large unselected folders (CLAUDE.md rule 4). The wizard reads `selectedPaths()` / `unselectedRisks()`.
+import { el, formatBytes, formatCount, riskBadge } from "./dom";
 import { analyzeDirectory, getRiskThresholds, listDrives, listUserFolders } from "./ipc";
 import type { DirectoryNode, RiskThresholds } from "./types";
 
@@ -32,7 +32,11 @@ export interface Risk extends Amount {
 const roots: Record<Section, TreeNode[]> = { folders: [], drives: [], custom: [] };
 /** Selected folders keyed by normalized path. Kept maximal: no entry lies inside another. */
 const selected = new Map<string, Amount & { path: string }>();
-let thresholds: RiskThresholds;
+let thresholds: RiskThresholds = { large_dir_bytes: 1 << 30, large_dir_files: 5000 };
+let onChange: () => void = () => {};
+const lists: Record<Section, HTMLElement> = { folders: el("ul", "tree"), drives: el("ul", "tree"), custom: el("ul", "tree") };
+let banner: HTMLElement;
+let customError: HTMLElement;
 
 const norm = (p: string) => p.toLowerCase().replace(/[\\/]+$/, "");
 const isWithin = (path: string, base: string) => {
@@ -94,22 +98,44 @@ export function unselectedRisks(): Risk[] {
   );
 }
 
-export async function initStorage() {
-  thresholds = await getRiskThresholds();
-  $("#risk-threshold-note").textContent =
-    `Folders are flagged when ${formatBytes(thresholds.large_dir_bytes)} or ${formatCount(thresholds.large_dir_files)} files inside them are not selected.`;
-  $("#custom-folder-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    void addCustom();
-  });
+export async function mountStorage(container: HTMLElement, changed: () => void) {
+  onChange = changed;
+  banner = el("div", "alert alert-caution");
+  banner.hidden = true;
 
-  const [folders, drives] = await Promise.all([listUserFolders(), listDrives()]);
+  const form = el("form", "field-row");
+  const input = el("input", "field");
+  input.placeholder = String.raw`D:\datasets`;
+  input.setAttribute("aria-label", "Folder path");
+  const add = el("button", "btn", "Add folder");
+  form.append(input, add);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void addCustom(input);
+  });
+  customError = el("p", "small");
+  customError.style.color = "var(--damaged)";
+
+  const drives = el("details");
+  drives.append(el("summary", "hint", "Other drives"), el("p", "hint small", "A drive is analyzed when you open it; a full drive can take a while."), lists.drives);
+
+  container.append(
+    banner,
+    el("h3", "group-title", "Your folders"),
+    lists.folders,
+    el("h3", "group-title", "Add a folder"),
+    form,
+    customError,
+    lists.custom,
+    drives,
+  );
+
+  thresholds = await getRiskThresholds();
+  const [folders, driveList] = await Promise.all([listUserFolders(), listDrives()]);
   roots.folders = folders.filter((f) => f.exists).map((f) => newNode(f.path, f.label, null, 0));
-  // Drives that did not answer in time can't be browsed (the walk would block); the Backup tab
-  // still lists them with the reason.
-  roots.drives = drives
-    .filter((d) => d.ready)
-    .map((d) => newNode(d.root, d.label ? `${d.root} ${d.label}` : d.root, null, 0));
+  // Drives that did not answer in time can't be browsed (the walk would block); step 3 still lists
+  // them with the reason.
+  roots.drives = driveList.filter((d) => d.ready).map((d) => newNode(d.root, d.label ? `${d.root} ${d.label}` : d.root, null, 0));
   render();
   // User folders are measured up front so their warnings show without expanding anything.
   for (const n of roots.folders) {
@@ -158,8 +184,7 @@ function setSelected(n: TreeNode, on: boolean) {
   render();
 }
 
-async function addCustom() {
-  const input = $<HTMLInputElement>("#custom-folder-path");
+async function addCustom(input: HTMLInputElement) {
   const path = input.value.trim();
   if (!path) return;
   if (Object.values(roots).flat().some((r) => norm(r.path) === norm(path))) {
@@ -171,7 +196,8 @@ async function addCustom() {
   input.value = "";
   await load(n);
   if (n.error) roots.custom = roots.custom.filter((r) => r !== n);
-  $("#custom-folder-error").textContent = n.error ?? "";
+  else setSelected(n, true); // a folder you typed in is a folder you want
+  customError.textContent = n.error ?? "";
   render();
 }
 
@@ -183,66 +209,69 @@ function render() {
       if (n.expanded) n.children?.forEach(walk);
     };
     roots[section].forEach(walk);
-    $(`#tree-${section}`).replaceChildren(...rows);
+    lists[section].replaceChildren(...rows);
   }
   renderBanner();
+  onChange();
 }
 
 function row(n: TreeNode): HTMLElement {
-  const li = el("li", "flex items-center gap-2 py-1.5 pr-3 text-sm hover:bg-slate-900/60");
-  li.style.paddingLeft = `${12 + n.depth * 20}px`;
+  const li = el("li", "tree-row");
+  li.style.paddingLeft = `${6 + n.depth * 20}px`;
 
   const canExpand = !n.info || n.info.has_subdirs;
-  const caret = el("button", "w-5 shrink-0 text-slate-400 disabled:opacity-30", canExpand ? (n.expanded ? "▾" : "▸") : "");
+  const caret = el("button", "caret", canExpand ? (n.expanded ? "▾" : "▸") : "");
+  caret.type = "button";
   caret.disabled = !canExpand || n.loading;
+  caret.setAttribute("aria-label", `${n.expanded ? "Collapse" : "Expand"} ${n.label}`);
   caret.addEventListener("click", () => void toggleExpand(n));
 
   const own = selected.has(norm(n.path));
   const covered = isCovered(n.path);
-  const box = el("input", "accent-sky-500");
+  const box = el("input");
   box.type = "checkbox";
   box.checked = covered;
   box.disabled = covered && !own; // included through a selected parent
   box.title = box.disabled ? "Included because a parent folder is selected" : "";
+  box.setAttribute("aria-label", `Back up ${n.label}`);
   box.addEventListener("change", () => setSelected(n, box.checked));
 
-  const name = el("span", "min-w-0 flex-1 truncate", n.label);
+  const name = el("span", "tree-name", n.label);
   name.title = n.path;
   li.append(caret, box, name);
-  if (n.info?.system_managed) li.append(el("span", "text-xs text-slate-500", "system"));
+  if (n.info?.system_managed) li.append(el("span", "tree-meta", "system"));
 
   const meta = n.loading
     ? "analyzing…"
     : n.info
-      ? `${formatBytes(n.info.size_bytes)} · ${formatCount(n.info.file_count)} files`
+      ? `${formatBytes(n.info.size_bytes)}, ${formatCount(n.info.file_count)} files`
       : "not analyzed";
-  li.append(el("span", "shrink-0 text-xs text-slate-400", meta));
-  if (n.info && n.info.skipped_entries > 0) {
-    li.append(el("span", "shrink-0 text-xs text-slate-500", `${formatCount(n.info.skipped_entries)} unreadable`));
-  }
+  li.append(el("span", "tree-meta", meta));
+  if (n.info && n.info.skipped_entries > 0) li.append(el("span", "tree-meta", `${formatCount(n.info.skipped_entries)} unreadable`));
 
   const u = unselected(n);
-  if (isRisky(u)) li.append(riskBadge(`${formatBytes(u.bytes)} · ${formatCount(u.files)} files not selected`));
-  if (n.error) li.append(el("span", "shrink-0 text-xs text-red-400", n.error));
+  if (isRisky(u)) li.append(riskBadge(`${formatBytes(u.bytes)}, ${formatCount(u.files)} files left out`));
+  if (n.error) {
+    const err = el("span", "tree-meta", n.error);
+    err.style.color = "var(--damaged)";
+    li.append(err);
+  }
   return li;
 }
 
 function renderBanner() {
-  const banner = $("#storage-risk-banner");
   const risks = unselectedRisks();
-  banner.classList.toggle("hidden", risks.length === 0);
+  banner.hidden = risks.length === 0;
   if (!risks.length) return;
-  const list = el("ul", "mt-2 space-y-1");
+  const list = el("ul", "row-lines");
   for (const r of risks) {
-    const item = el("li", "flex justify-between gap-4 font-mono text-xs");
-    item.append(
-      el("span", "truncate", r.path),
-      el("span", "shrink-0", `${formatBytes(r.bytes)} · ${formatCount(r.files)} files`),
-    );
+    const item = el("li");
+    item.append(el("span", "mono", r.path), el("span", "", `${formatBytes(r.bytes)}, ${formatCount(r.files)} files`));
     list.append(item);
   }
   banner.replaceChildren(
-    el("p", "font-medium", `⚠ ${risks.length} folder(s) contain large amounts of data that will NOT be backed up:`),
+    el("h3", "", `${risks.length} folder${risks.length === 1 ? "" : "s"} with a lot of data that will be lost`),
+    el("p", "", "These are not selected, and a clean install can delete them. Select a folder to keep it, or confirm in step 3 that you want to leave it behind."),
     list,
   );
 }

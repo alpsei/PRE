@@ -15,9 +15,13 @@ pub const MANIFEST_VERSION: &str = "1.0";
 /// Written when at least one blob is split into `.partN` files (FAT32 targets, ADL-0009).
 /// An agent that only knows 1.0 refuses it instead of failing on a missing `.bin` file.
 pub const MANIFEST_VERSION_SPLIT: &str = "1.1";
-pub const SUPPORTED_VERSIONS: &[&str] = &[MANIFEST_VERSION, MANIFEST_VERSION_SPLIT];
+/// `\PRE_RECOVERY\` bundles: blake3 per blob part, bundled agent, OS target metadata.
+pub const MANIFEST_VERSION_BUNDLE: &str = "2.0";
+pub const SUPPORTED_VERSIONS: &[&str] = &[MANIFEST_VERSION, MANIFEST_VERSION_SPLIT, MANIFEST_VERSION_BUNDLE];
+/// Manifest file name inside a `\PRE_RECOVERY\` bundle (legacy backups use [`MANIFEST_FILE`]).
+pub const BUNDLE_MANIFEST_FILE: &str = "manifest.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BackupManifest {
     pub manifest_version: String,
     pub created_at: String,
@@ -25,10 +29,42 @@ pub struct BackupManifest {
     /// `%USERPROFILE%` at backup time, used to remap custom paths onto a new profile.
     #[serde(default)]
     pub user_profile: Option<String>,
+    /// Machine the bundle was made on (2.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_os: Option<OsTarget>,
+    /// The portable agent copied into the bundle (2.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentEntry>,
     pub apps: Vec<ManifestApp>,
     pub custom_paths: Vec<ManifestCustomPath>,
     #[serde(default)]
     pub skipped_files: Vec<SkippedFile>,
+    /// HKCU registry values to put back (Windows to Windows only; see `registry.rs`). 2.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registry: Vec<crate::registry::RegistryEntry>,
+    /// VS Code extension ids (`publisher.name`), installed through the editor on the new machine
+    /// instead of copying native extension folders. 2.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vscode_extensions: Vec<String>,
+}
+
+/// OS the bundle was created on, so a restore can tell same-OS from cross-OS.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsTarget {
+    /// `windows` or `linux` (`std::env::consts::OS`).
+    pub family: String,
+    pub arch: String,
+    /// Product name and build, e.g. `Windows 11 Home 10.0.26300`; `None` if it could not be read.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// The agent binary stored next to the manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentEntry {
+    pub file: String,
+    pub size_bytes: u64,
+    pub blake3: String,
 }
 
 /// One entry per packaged profile path. An app with several profile paths appears once per path;
@@ -63,10 +99,16 @@ pub struct BlobPart {
     pub file: String,
     /// Checked before extraction, so a truncated copy to the USB stick is caught up front.
     pub size_bytes: u64,
+    /// blake3 (hex) of this part; absent in 1.x manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blake3: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BlobSummary {
+    /// blake3 (hex) of a single-file blob (`blob_parts` empty); absent in 1.x manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blake3: Option<String>,
     #[serde(default)]
     pub original_size_bytes: u64,
     #[serde(default)]
@@ -94,12 +136,14 @@ impl BackupManifest {
 /// Writes the manifest via a temp file + rename, so a crash never leaves a half-written manifest.
 pub fn write(dir: &Path, manifest: &BackupManifest) -> io::Result<PathBuf> {
     let json = serde_json::to_vec_pretty(manifest).map_err(io::Error::other)?;
-    let tmp = dir.join(format!("{MANIFEST_FILE}.tmp"));
+    // Bundles (2.0) use `manifest.json`; 1.x keeps the legacy name so old agents still find it.
+    let name = if manifest.manifest_version == MANIFEST_VERSION_BUNDLE { BUNDLE_MANIFEST_FILE } else { MANIFEST_FILE };
+    let tmp = dir.join(format!("{name}.tmp"));
     let mut file = File::create(&tmp)?;
     file.write_all(&json)?;
     file.sync_all()?;
     drop(file);
-    let path = dir.join(MANIFEST_FILE);
+    let path = dir.join(name);
     fs::rename(&tmp, &path)?;
     Ok(path)
 }
@@ -165,6 +209,7 @@ mod tests {
                 stats: BlobSummary::default(),
             }],
             skipped_files: vec![],
+            ..Default::default()
         };
         let json = serde_json::to_value(&manifest).unwrap();
         assert_eq!(json["apps"][0]["id"], "Microsoft.VisualStudioCode");
@@ -194,13 +239,14 @@ mod tests {
                 stats: BlobSummary {
                     compressed_size_bytes: 3,
                     blob_parts: vec![
-                        BlobPart { file: "data_data.bin.part1".into(), size_bytes: 2 },
-                        BlobPart { file: "data_data.bin.part2".into(), size_bytes: 1 },
+                        BlobPart { file: "data_data.bin.part1".into(), size_bytes: 2, blake3: None },
+                        BlobPart { file: "data_data.bin.part2".into(), size_bytes: 1, blake3: None },
                     ],
                     ..Default::default()
                 },
             }],
             skipped_files: vec![],
+            ..Default::default()
         };
         assert!(m.uses_split_blobs());
         assert_eq!(m.required_version(), MANIFEST_VERSION_SPLIT);

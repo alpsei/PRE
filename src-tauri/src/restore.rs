@@ -9,13 +9,16 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::backup::{BACKUP_DIR_NAME, is_within};
+use crate::backup::{LEGACY_DIR_NAME, is_within};
 use crate::compressor::{self, CANCELLED};
-use crate::manifest::{BackupManifest, BlobPart, BlobSummary, MANIFEST_FILE, SUPPORTED_VERSIONS};
+use crate::manifest::{BackupManifest, BlobPart, BlobSummary, MANIFEST_VERSION_BUNDLE, SUPPORTED_VERSIONS};
+use crate::recovery::bundle::{self, BUNDLE_DIR_NAME};
+use crate::recovery::integrity::{self, Expected};
 use crate::models::{
     BackupSummary, DetectedBackups, DriveKind, InstallResult, InstallStatus, ItemResult, ItemStatus, PlannedInstall,
     RestoreItem, RestoreItemKind, RestorePhase, RestorePlan, RestoreProgress, RestoreReport, RestoreRequest,
 };
+use crate::migrate::packages::Pm;
 use crate::storage;
 
 /// Env vars a manifest `config_path` may start with (all per-user locations).
@@ -29,6 +32,24 @@ pub trait Installer {
     /// Installer version, or why it can't be used.
     fn version(&self) -> Result<String, String>;
     fn install(&self, id: &str) -> (InstallStatus, String);
+
+    /// How many packages of manager `pm` one [`Installer::install_batch`] call takes. winget installs
+    /// one package per command, so the default is 1 and progress is reported after every package.
+    fn max_batch(&self, _pm: Pm) -> usize {
+        1
+    }
+
+    /// Installs `ids` (at most `max_batch`) with package manager `pm`, one result per id in order.
+    /// The default runs [`Installer::install`] for winget ids and reports every other manager as
+    /// unsupported; a Linux installer overrides it to install a whole batch with one command.
+    fn install_batch(&self, pm: Pm, ids: &[String]) -> Vec<(InstallStatus, String)> {
+        ids.iter()
+            .map(|id| match pm {
+                Pm::Winget => self.install(id),
+                other => (InstallStatus::Failed, format!("{other:?} packages cannot be installed by this installer")),
+            })
+            .collect()
+    }
 }
 
 pub struct Winget;
@@ -71,10 +92,13 @@ pub fn detect_backups() -> DetectedBackups {
         .into_iter()
         .filter(|d| d.ready && !matches!(d.kind, DriveKind::Network))
         .map(|d| {
-            let root = Path::new(&d.root).join(BACKUP_DIR_NAME);
+            // `\PRE_RECOVERY\` bundles first, then folders of legacy `PostFormatBackup\<stamp>` backups.
+            let roots = [Path::new(&d.root).join(BUNDLE_DIR_NAME), Path::new(&d.root).join(LEGACY_DIR_NAME)];
             Box::new(move || {
                 let mut found = Vec::new();
-                collect_backup_dirs(&root, &mut found);
+                for root in &roots {
+                    collect_backup_dirs(root, &mut found);
+                }
                 found
             }) as Box<dyn FnOnce() -> Vec<PathBuf> + Send>
         })
@@ -92,8 +116,9 @@ pub fn detect_backups() -> DetectedBackups {
     }
 }
 
-/// `agent.exe [--restore] <backup dir | PostFormatBackup dir | manifest>`, else a backup next to the exe
-/// (the standalone copy lives in `<drive>\PostFormatBackup\`).
+/// `agent.exe [--restore] <backup dir | PRE_RECOVERY dir | PostFormatBackup dir | manifest>`, else a
+/// backup next to the exe (the agent is copied into `<drive>\PRE_RECOVERY\`, or, in legacy backups,
+/// `<drive>\PostFormatBackup\`).
 fn launch_backup_dir() -> Option<PathBuf> {
     std::env::args_os()
         .skip(1)
@@ -103,11 +128,11 @@ fn launch_backup_dir() -> Option<PathBuf> {
 }
 
 /// A manifest file, a backup folder, or a folder of backups (newest wins).
-fn resolve_backup_path(p: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_backup_path(p: &Path) -> Option<PathBuf> {
     if p.is_file() {
         return p
             .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case(MANIFEST_FILE))
+            .is_some_and(bundle::is_manifest_name)
             .then(|| p.parent().map(Path::to_path_buf))
             .flatten();
     }
@@ -116,15 +141,15 @@ fn resolve_backup_path(p: &Path) -> Option<PathBuf> {
     found.into_iter().max_by_key(|d| d.file_name().map(|n| n.to_os_string()))
 }
 
-fn collect_backup_dirs(root: &Path, out: &mut Vec<PathBuf>) {
-    if root.join(MANIFEST_FILE).is_file() {
+pub(crate) fn collect_backup_dirs(root: &Path, out: &mut Vec<PathBuf>) {
+    if bundle::manifest_path(root).is_some() {
         out.push(root.to_path_buf());
         return;
     }
     let Ok(entries) = fs::read_dir(root) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.join(MANIFEST_FILE).is_file() {
+        if bundle::manifest_path(&path).is_some() {
             out.push(path);
         }
     }
@@ -155,8 +180,8 @@ fn summarize(dir: &Path) -> BackupSummary {
     summary
 }
 
-fn load_manifest(dir: &Path) -> Result<BackupManifest, String> {
-    let path = dir.join(MANIFEST_FILE);
+pub(crate) fn load_manifest(dir: &Path) -> Result<BackupManifest, String> {
+    let path = bundle::manifest_path(dir).unwrap_or_else(|| dir.join(crate::manifest::MANIFEST_FILE));
     let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let manifest: BackupManifest =
         serde_json::from_slice(&bytes).map_err(|e| format!("{} is not a valid manifest: {e}", path.display()))?;
@@ -183,6 +208,8 @@ pub fn plan_restore(
     // Accept a backup folder, a manifest path, or a PostFormatBackup folder (newest backup).
     let dir = resolve_backup_path(Path::new(&req.backup_dir)).unwrap_or_else(|| PathBuf::from(&req.backup_dir));
     let manifest = load_manifest(&dir)?;
+    let blobs = bundle::blob_root(&dir);
+    let strict_hashes = manifest.manifest_version == MANIFEST_VERSION_BUNDLE;
     let sandbox = req.sandbox_root.as_deref().map(PathBuf::from);
     let current_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
 
@@ -226,13 +253,23 @@ pub fn plan_restore(
         }
         // Cheap checks first: a blob whose files are missing or cut short (a partial copy to or from
         // a USB stick) is reported by name instead of as an opaque decode failure.
-        if let Some(problem) = check_blob_files(&dir, &item.blob_file, &item.parts) {
+        if let Some(problem) = check_blob_files(&blobs, &item.blob_file, &item.parts) {
             item.problem = Some(problem);
             continue;
         }
+        // blake3 first: it names the exact damaged chunk, which a zstd error at the end of a
+        // multi-GB stream cannot. Bundles (2.0) must carry checksums; legacy backups have none.
+        match check_chunk_hashes(&blobs, item, strict_hashes, cancel) {
+            Ok(None) => {}
+            Ok(Some(problem)) => {
+                item.problem = Some(problem);
+                continue;
+            }
+            Err(_) => return Err(CANCELLED.into()),
+        }
         let mut last_emit = Instant::now();
         let checked = compressor::verify_blob(
-            &compressor::part_paths(&dir, &item.blob_file, &item.parts),
+            &compressor::part_paths(&blobs, &item.blob_file, &item.parts),
             Some(Path::new(&item.target_path)),
             cancel,
             &mut |n| {
@@ -315,7 +352,7 @@ pub fn run_restore(
         return Ok(dry_run_report(req, plan));
     }
 
-    let dir = PathBuf::from(&plan.backup_dir);
+    let blobs = bundle::blob_root(Path::new(&plan.backup_dir));
     let mut progress = RestoreProgress {
         phase: RestorePhase::Installing,
         step: 0,
@@ -355,7 +392,7 @@ pub fn run_restore(
         emit(progress.clone());
         let mut last_emit = Instant::now();
         let extracted = compressor::extract_blob(
-            &compressor::part_paths(&dir, &item.blob_file, &item.parts),
+            &compressor::part_paths(&blobs, &item.blob_file, &item.parts),
             Path::new(&item.target_path),
             req.overwrite_existing,
             cancel,
@@ -458,16 +495,54 @@ fn new_item(
         file_count: stats.file_count,
         original_bytes: stats.original_size_bytes,
         parts: stats.blob_parts.clone(),
+        blake3: stats.blake3.clone(),
         verified: false,
         existing_files: 0,
         problem,
     }
 }
 
+/// Compares each file of the blob with its recorded blake3. `Ok(None)` = all match (or, for a
+/// legacy backup, nothing recorded); `Ok(Some(problem))` names the damaged chunk(s); `Err` = cancelled.
+fn check_chunk_hashes(
+    blobs: &Path,
+    item: &RestoreItem,
+    strict: bool,
+    cancel: &AtomicBool,
+) -> io::Result<Option<String>> {
+    let mut expected = Vec::new();
+    let mut missing = Vec::new();
+    if item.parts.is_empty() {
+        match &item.blake3 {
+            Some(hash) => {
+                let path = blobs.join(&item.blob_file);
+                let size_bytes = fs::metadata(&path).map_or(0, |m| m.len());
+                expected.push(Expected { path, size_bytes, blake3: hash.clone() });
+            }
+            None => missing.push(item.blob_file.clone()),
+        }
+    }
+    for part in &item.parts {
+        match &part.blake3 {
+            Some(hash) => expected.push(Expected {
+                path: blobs.join(&part.file),
+                size_bytes: part.size_bytes,
+                blake3: hash.clone(),
+            }),
+            None => missing.push(part.file.clone()),
+        }
+    }
+    if strict && !missing.is_empty() {
+        return Ok(Some(format!("the manifest records no checksum for {}", missing.join(", "))));
+    }
+    let problems = integrity::verify_files(&expected, cancel)?;
+    Ok((!problems.is_empty()).then(|| problems.join("; ")))
+}
+
 /// A split blob's files must be exactly `<blob_file>.part1`, `.part2`, ... in order. Anything else
 /// (other names, gaps, paths) is rejected, which also keeps manifest-supplied names inside the
 /// backup folder.
-fn validate_parts(blob_file: &str, parts: &[BlobPart]) -> Result<(), String> {
+pub(crate) fn validate_parts(blob_file: &str, parts: &[BlobPart]) -> Result<(), String> {
     for (i, part) in parts.iter().enumerate() {
         let expected = format!("{blob_file}.part{}", i + 1);
         if part.file != expected {
@@ -479,7 +554,7 @@ fn validate_parts(blob_file: &str, parts: &[BlobPart]) -> Result<(), String> {
 
 /// Checks that every file of the blob exists and (for split blobs) has the recorded size.
 /// Returns a description of the first problem.
-fn check_blob_files(dir: &Path, blob_file: &str, parts: &[BlobPart]) -> Option<String> {
+pub(crate) fn check_blob_files(dir: &Path, blob_file: &str, parts: &[BlobPart]) -> Option<String> {
     if parts.is_empty() {
         return match fs::metadata(dir.join(blob_file)) {
             Ok(m) if m.is_file() => None,
@@ -515,7 +590,7 @@ fn check_blob_files(dir: &Path, blob_file: &str, parts: &[BlobPart]) -> Option<S
 
 /// Expands `%APPDATA%\...`, `%LOCALAPPDATA%\...` or `%USERPROFILE%\...` for the *current* user.
 /// Anything else (other variables, `..`, nested `%`) is rejected.
-fn resolve_template(template: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_template(template: &str) -> Result<PathBuf, String> {
     let bad = || format!("unsupported config path {template:?}");
     let (var, tail) = template.strip_prefix('%').and_then(|r| r.split_once('%')).ok_or_else(bad)?;
     if !PROFILE_VARS.iter().any(|v| v.eq_ignore_ascii_case(var)) {
@@ -532,7 +607,7 @@ fn resolve_template(template: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(base).join(tail))
 }
 
-fn validate_target(path: &Path) -> Result<(), String> {
+pub(crate) fn validate_target(path: &Path) -> Result<(), String> {
     let absolute = matches!(path.components().next(), Some(Component::Prefix(_))) && path.has_root();
     if !absolute || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(format!("target {} is not a plain absolute path", path.display()));
@@ -549,7 +624,7 @@ fn validate_target(path: &Path) -> Result<(), String> {
 
 /// Moves a custom path from the old user profile onto the current one
 /// (e.g. `C:\Users\Old\Desktop\x` -> `C:\Users\New\Desktop\x`). Paths outside the profile are kept.
-fn remap_profile(original: &Path, old_profile: Option<&str>, current: Option<&Path>) -> PathBuf {
+pub(crate) fn remap_profile(original: &Path, old_profile: Option<&str>, current: Option<&Path>) -> PathBuf {
     let Some(current) = current else {
         return original.to_path_buf();
     };
@@ -574,7 +649,7 @@ fn legacy_profile_depth(path: &Path) -> Option<usize> {
 }
 
 /// `C:\Users\x\AppData` -> `<sandbox>\C\Users\x\AppData`.
-fn sandbox_path(sandbox: &Path, target: &Path) -> PathBuf {
+pub(crate) fn sandbox_path(sandbox: &Path, target: &Path) -> PathBuf {
     let mut out = sandbox.to_path_buf();
     for c in target.components() {
         match c {
@@ -589,19 +664,19 @@ fn sandbox_path(sandbox: &Path, target: &Path) -> PathBuf {
     out
 }
 
-fn is_plain_blob_name(name: &str) -> bool {
+pub(crate) fn is_plain_blob_name(name: &str) -> bool {
     name.ends_with(".bin") && !name.contains(['/', '\\', ':']) && !name.starts_with('.')
 }
 
 /// Winget ids look like `Publisher.Package`; never let one be parsed as a CLI option.
-fn is_valid_winget_id(id: &str) -> bool {
+pub(crate) fn is_valid_winget_id(id: &str) -> bool {
     id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
         && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
 }
 
 // ---- winget -----------------------------------------------------------------
 
-fn hidden_command(program: &str) -> Command {
+pub(crate) fn hidden_command(program: &str) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
@@ -613,7 +688,7 @@ fn hidden_command(program: &str) -> Command {
     cmd
 }
 
-fn classify_winget(code: Option<i32>, output: &str) -> (InstallStatus, String) {
+pub(crate) fn classify_winget(code: Option<i32>, output: &str) -> (InstallStatus, String) {
     const ALREADY_INSTALLED: i32 = 0x8A15_0061_u32 as i32;
     const NO_APPLICABLE_UPGRADE: i32 = 0x8A15_002B_u32 as i32;
     const NO_PACKAGE_FOUND: i32 = 0x8A15_0014_u32 as i32;
@@ -651,7 +726,7 @@ fn last_meaningful_line(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{self, MANIFEST_VERSION, MANIFEST_VERSION_SPLIT, ManifestApp, ManifestCustomPath};
+    use crate::manifest::{self, MANIFEST_FILE, MANIFEST_VERSION, MANIFEST_VERSION_SPLIT, ManifestApp, ManifestCustomPath};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
@@ -756,7 +831,9 @@ mod tests {
                 original_size_bytes: st.original_bytes,
                 compressed_size_bytes: st.compressed_bytes,
                 file_count: st.file_count,
-                blob_parts: st.parts,
+                // The fixture is a legacy (1.x) backup: no checksums recorded.
+                blob_parts: st.parts.into_iter().map(|p| BlobPart { blake3: None, ..p }).collect(),
+                blake3: None,
             }
         };
         let app = |id: Option<&str>, name: &str, path: Option<&str>, blob: Option<&str>, stats: BlobSummary| ManifestApp {
@@ -786,6 +863,7 @@ mod tests {
                 stats: pack("src/dataset", "data_dataset.bin"),
             }],
             skipped_files: vec![],
+            ..Default::default()
         };
         manifest.manifest_version = manifest.required_version().into();
         manifest::write(&backup, &manifest).unwrap();
@@ -1080,6 +1158,97 @@ mod tests {
         assert_eq!(resolve_backup_path(&s.path("nothing-here")), None);
     }
 
+    /// Records blake3 sums of the files on disk in the fixture's manifest (legacy layout, any version).
+    fn add_hashes(f: &Fixture) {
+        let mut m = read_manifest(f);
+        let never = AtomicBool::new(false);
+        let hash = |name: &str| integrity::hash_file(&f.backup.join(name), &never).unwrap();
+        let stats = m.apps.iter_mut().map(|a| (a.blob_file.clone(), &mut a.stats)).chain(
+            m.custom_paths.iter_mut().map(|c| (Some(c.blob_file.clone()), &mut c.stats)),
+        );
+        for (blob, stats) in stats {
+            let Some(blob) = blob else { continue };
+            if stats.blob_parts.is_empty() {
+                stats.blake3 = Some(hash(&blob));
+            }
+            for part in &mut stats.blob_parts {
+                part.blake3 = Some(hash(&part.file));
+            }
+        }
+        manifest::write(&f.backup, &m).unwrap();
+    }
+
+    /// Turns the fixture into a `\PRE_RECOVERY\`-style bundle: blobs in `blobs\`, `manifest.json`, version 2.0.
+    fn into_bundle(f: &Fixture) {
+        add_hashes(f);
+        let mut m = read_manifest(f);
+        fs::create_dir(f.backup.join("blobs")).unwrap();
+        for entry in fs::read_dir(&f.backup).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("app_") || name.starts_with("data_") {
+                fs::rename(entry.path(), f.backup.join("blobs").join(&name)).unwrap();
+            }
+        }
+        fs::remove_file(f.backup.join(MANIFEST_FILE)).unwrap();
+        m.manifest_version = MANIFEST_VERSION_BUNDLE.into();
+        manifest::write(&f.backup, &m).unwrap();
+        assert!(f.backup.join("manifest.json").is_file());
+    }
+
+    #[test]
+    fn a_corrupted_chunk_is_named_by_its_blake3_before_any_decoding() {
+        let s = Scratch::new("hashmismatch");
+        let f = build_backup_with(&s, 4096);
+        add_hashes(&f);
+        let installer = FakeInstaller::working();
+        let sandbox = s.path("sandbox");
+        let ok = plan_restore(&request(&f, &sandbox, true), &installer, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(ok.problems.is_empty(), "{:?}", ok.problems);
+
+        let part = f.backup.join("data_dataset.bin.part2");
+        let mut bytes = fs::read(&part).unwrap();
+        bytes[10] ^= 0x01; // same length, one flipped bit
+        fs::write(&part, bytes).unwrap();
+
+        let err = restore(&request(&f, &sandbox, false), &installer).unwrap_err();
+        assert!(err.contains("data_dataset.bin.part2: blake3 mismatch"), "{err}");
+        assert!(!err.contains("failed verification"), "must be caught by the checksum, not the decoder: {err}");
+        assert!(installer.calls.borrow().is_empty() && !sandbox.exists());
+    }
+
+    #[test]
+    fn bundle_layout_restores_and_is_detected_by_its_manifest() {
+        let s = Scratch::new("bundle");
+        let f = build_backup_with(&s, 4096);
+        into_bundle(&f);
+
+        assert_eq!(resolve_backup_path(&f.backup), Some(f.backup.clone()));
+        assert_eq!(resolve_backup_path(&f.backup.join("manifest.json")), Some(f.backup.clone()));
+        let sandbox = s.path("sandbox");
+        let installer = FakeInstaller::working();
+        let report = restore(&request(&f, &sandbox, false), &installer).unwrap();
+        assert!(report.items.iter().all(|i| i.status == ItemStatus::Restored), "{:#?}", report.items);
+        assert_eq!(tree(&sandboxed(&sandbox, CODE_TEMPLATE)), tree(&f.profile_src));
+    }
+
+    #[test]
+    fn a_bundle_manifest_without_checksums_is_refused_but_legacy_ones_are_not() {
+        let s = Scratch::new("nohash");
+        let f = build_backup(&s);
+        let mut m = read_manifest(&f);
+        m.manifest_version = MANIFEST_VERSION_BUNDLE.into(); // claims 2.0, records no checksums
+        manifest::write(&f.backup, &m).unwrap();
+        fs::remove_file(f.backup.join(MANIFEST_FILE)).unwrap(); // write() above created manifest.json
+        fs::create_dir(f.backup.join("blobs")).unwrap();
+        for e in fs::read_dir(&f.backup).unwrap().flatten() {
+            if e.file_name().to_string_lossy().ends_with(".bin") {
+                fs::rename(e.path(), f.backup.join("blobs").join(e.file_name())).unwrap();
+            }
+        }
+        let err = restore(&request(&f, &s.path("sandbox"), false), &FakeInstaller::working()).unwrap_err();
+        assert!(err.contains("records no checksum"), "{err}");
+    }
+
     /// Real backup to a drive, then a full restore of it into a temp sandbox (no winget calls):
     /// `PFA_E2E_TARGET=D:\ cargo test host_backup_restore_e2e -- --ignored --nocapture`
     #[test]
@@ -1099,11 +1268,13 @@ mod tests {
             target_root: target,
             apps: apps.map(|name| AppSelection { name: name.into(), version: None }).into(),
             custom_paths: vec![docs.to_string_lossy().into_owned()],
+            ..Default::default()
         };
         // `PFA_E2E_PART_SIZE=16384` forces multi-part blobs on a real drive.
         let part_size = std::env::var("PFA_E2E_PART_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(compressor::PART_SIZE);
+        let meta = backup::BundleMeta { agent_exe: None, ..Default::default() };
         let result =
-            backup::run_backup_with_part_size(&req, part_size, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            backup::run_backup_with_part_size(&req, part_size, &meta, &AtomicBool::new(false), &mut |_| {}).unwrap();
         println!("backup: {} blobs, {} files, {} -> {} bytes, {} skipped",
             result.blob_count, result.file_count, result.original_bytes, result.compressed_bytes, result.skipped_files.len());
         let written = load_manifest(Path::new(&result.backup_dir)).unwrap();

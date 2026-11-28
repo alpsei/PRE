@@ -1,58 +1,25 @@
-import { initApps } from "./apps";
-import { initBackup, refreshBackup } from "./backup";
-import { $ } from "./dom";
-import { getAgentInfo } from "./ipc";
-import { initRestore } from "./restore";
-import { initStorage } from "./storage";
-
-const ACTIVE_TAB = ["border-sky-500", "text-slate-100"];
-const INACTIVE_TAB = ["border-transparent", "text-slate-400"];
-
-function selectTab(name: string) {
-  document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
-    const active = btn.dataset.tab === name;
-    btn.classList.add("border-b-2", "px-4", "py-3", "text-sm");
-    btn.classList.remove(...(active ? INACTIVE_TAB : ACTIVE_TAB));
-    btn.classList.add(...(active ? ACTIVE_TAB : INACTIVE_TAB));
-    btn.setAttribute("aria-selected", String(active));
-  });
-  document.querySelectorAll<HTMLElement>("[data-panel]").forEach((panel) => {
-    panel.classList.toggle("hidden", panel.dataset.panel !== name);
-  });
-  if (name === "backup") refreshBackup();
-  if (name === "restore") $("#restore-banner").classList.add("hidden");
-}
+import { el } from "./dom";
+import { getLaunchInfo, previewMode } from "./ipc";
+import { state } from "./state";
+import { mountWizard } from "./wizard";
 
 window.addEventListener("DOMContentLoaded", async () => {
-  document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => selectTab(btn.dataset.tab!));
-  });
-  selectTab("apps");
-
+  const root = document.getElementById("app")!;
   try {
-    const info = await getAgentInfo();
-    $("#agent-info").textContent = `v${info.version} · ${info.os}/${info.arch}`;
+    state.launch = await getLaunchInfo();
   } catch {
-    // Running in a plain browser (vite dev without Tauri): no IPC bridge.
-    $("#agent-info").textContent = "IPC unavailable: run via `npm run tauri dev`";
+    // Opened in a plain browser without `?mock`: there is no backend to talk to.
+    const box = el("div", "alert alert-bad");
+    box.style.margin = "40px";
+    box.append(el("h3", "", "PRE needs its application window"), el("p", "", "Start PRE from its program file. To look at the screens with sample data, add ?mock to the address."));
+    root.append(box);
     return;
   }
-
-  // Each tab initializes independently: one failing (e.g. a drive that won't answer) must not
-  // stop the others from loading, and the failure is shown instead of being swallowed.
-  const inits: [string, () => Promise<void> | void][] = [
-    ["Applications", initApps],
-    ["Storage tree", initStorage],
-    ["Backup", initBackup],
-    ["Restore", () => initRestore(selectTab)],
-  ];
-  const results = await Promise.allSettled(inits.map(async ([, init]) => init()));
-  const failures = results.flatMap((r, i) =>
-    r.status === "rejected" ? [`${inits[i][0]}: ${r.reason}`] : [],
-  );
-  if (failures.length) {
-    const banner = $("#init-error");
-    banner.textContent = `Some parts failed to load. ${failures.join(" · ")}`;
-    banner.classList.remove("hidden");
-  }
+  const wizard = mountWizard(root);
+  // Started with --auto-restore: open on the restore step (it starts by itself).
+  if (state.launch.auto_restore) wizard.go(4);
+  // Preview only: `?mock&step=3` opens that step directly.
+  const jump = previewMode ? Number(new URLSearchParams(location.search).get("step")) : 0;
+  // Wait for the sample scan so the later steps have a selection to show.
+  if (jump >= 1 && jump <= 4) window.setTimeout(() => wizard.go(jump), jump === 1 ? 0 : 1500);
 });

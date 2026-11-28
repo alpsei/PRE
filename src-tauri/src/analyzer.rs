@@ -46,6 +46,64 @@ pub fn walk<'a>(
         .filter_entry(move |e| !(e.file_type().is_dir() && is_excluded(&e.file_name().to_string_lossy(), excludes)))
 }
 
+/// Regenerable folders that are never worth carrying through a reinstall. Applied to app profile
+/// sources only: a user's own folders are never silently thinned (CLAUDE.md failsafe rule).
+pub const GLOBAL_EXCLUDES: &[&str] = &["Cache", "Code Cache", "GPUCache", "node_modules", "Temp"];
+
+/// `excludes` plus [`GLOBAL_EXCLUDES`], without duplicates (case-insensitive).
+pub fn with_global_excludes<S: AsRef<str>>(excludes: &[S]) -> Vec<String> {
+    let mut all: Vec<String> = excludes.iter().map(|s| s.as_ref().to_string()).collect();
+    for global in GLOBAL_EXCLUDES {
+        if !all.iter().any(|e| e.eq_ignore_ascii_case(global)) {
+            all.push((*global).to_string());
+        }
+    }
+    all
+}
+
+/// Total (bytes, files) below `path`, counted exactly like [`analyze_directory`] but with each
+/// top-level subdirectory walked on its own rayon task. Used for backup sizing, where no tree is needed.
+pub fn measure(path: &str, excludes: &[String]) -> Result<(u64, u64), String> {
+    use rayon::prelude::*;
+
+    let root = Path::new(path);
+    let meta = fs::symlink_metadata(root).map_err(|e| format!("cannot read {path}: {e}"))?;
+    if !meta.is_dir() {
+        return Ok((meta.len(), 1));
+    }
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut subdirs = Vec::new();
+    for entry in fs::read_dir(root).map_err(|e| format!("cannot read {path}: {e}"))?.flatten() {
+        let Ok(file_type) = entry.file_type() else { continue };
+        if file_type.is_dir() {
+            if !is_excluded(&entry.file_name().to_string_lossy(), excludes) {
+                subdirs.push(entry.path());
+            }
+        } else if file_type.is_file() {
+            if let Ok(m) = entry.metadata() {
+                bytes += m.len();
+                files += 1;
+            }
+        }
+    }
+    let (sub_bytes, sub_files) = subdirs
+        .par_iter()
+        .map(|dir| {
+            let (mut b, mut f) = (0u64, 0u64);
+            for entry in walk(dir, excludes).flatten() {
+                if entry.file_type().is_file() {
+                    if let Ok(m) = entry.metadata() {
+                        b += m.len();
+                        f += 1;
+                    }
+                }
+            }
+            (b, f)
+        })
+        .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    Ok((bytes + sub_bytes, files + sub_files))
+}
+
 /// Walks `path` once (see [`walk`]) and returns its totals plus one node per immediate subdirectory.
 pub fn analyze_directory(path: &str, excludes: &[String]) -> Result<DirectoryNode, String> {
     let root_path = Path::new(path);
@@ -220,6 +278,35 @@ mod tests {
         let node = analyze_directory(t.path(), &["cache".into(), "Code Cache".into()]).unwrap();
         assert_eq!(node.size_bytes, 50);
         assert_eq!(node.file_count, 1);
+    }
+
+    #[test]
+    fn parallel_measure_agrees_with_the_tree_analyzer() {
+        let t = TempTree::new("measure");
+        t.file("root.txt", 10);
+        for i in 0..6 {
+            t.file(&format!("d{i}/a.bin"), 100 + i);
+            t.file(&format!("d{i}/deep/er/b.bin"), 7);
+            t.file(&format!("d{i}/Cache/skip.bin"), 5000);
+        }
+        t.file("node_modules/x/y.js", 9000);
+        let ex = with_global_excludes::<&str>(&[]);
+
+        let tree = analyze_directory(t.path(), &ex).unwrap();
+        assert_eq!(measure(t.path(), &ex).unwrap(), (tree.size_bytes, tree.file_count));
+        assert_eq!(measure(t.path(), &ex).unwrap(), (10 + 6 * 7 + (100 * 6 + 15), 1 + 12));
+        // Without the exclusions the skipped folders count.
+        assert_eq!(measure(t.path(), &[]).unwrap().0, tree.size_bytes + 6 * 5000 + 9000);
+    }
+
+    #[test]
+    fn global_excludes_are_added_once_and_keep_custom_ones() {
+        let all = with_global_excludes(&["cache", "WorkspaceStorage"]);
+        assert_eq!(all.iter().filter(|e| e.eq_ignore_ascii_case("cache")).count(), 1);
+        for g in GLOBAL_EXCLUDES {
+            assert!(all.iter().any(|e| e.eq_ignore_ascii_case(g)), "{g}");
+        }
+        assert!(all.contains(&"WorkspaceStorage".to_string()));
     }
 
     #[test]

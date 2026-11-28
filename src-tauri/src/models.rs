@@ -118,13 +118,52 @@ pub struct AppSelection {
     pub version: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct BackupRequest {
     /// Drive root, e.g. `D:\`.
     pub target_root: String,
     pub apps: Vec<AppSelection>,
     /// Absolute folder paths picked in the storage tree.
     pub custom_paths: Vec<String>,
+    /// Capture the dual-boot snapshot (`boot_guard\`: Linux bootloader files, ESP UUID, firmware
+    /// entries). Reads the EFI System Partition; needs administrator rights.
+    #[serde(default)]
+    pub boot_guard: bool,
+    /// Which zero-touch install files to write next to the bundle (`None` = none).
+    #[serde(default)]
+    pub unattend: Option<UnattendRequest>,
+}
+
+/// Choices for the answer files. Disk selection is never part of them (always interactive).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UnattendRequest {
+    /// `autounattend.xml`
+    #[serde(default)]
+    pub windows: bool,
+    /// `autoinstall.yaml`
+    #[serde(default)]
+    pub ubuntu: bool,
+    /// `ks.cfg`
+    #[serde(default)]
+    pub fedora: bool,
+    /// The answer files start the restore as a rehearsal (`--dry-run`).
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Windows UI language, e.g. `en-US`.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Windows time zone id, e.g. `UTC`.
+    #[serde(default)]
+    pub windows_time_zone: Option<String>,
+    /// Linux locale, e.g. `en_US.UTF-8`.
+    #[serde(default)]
+    pub locale: Option<String>,
+    /// Linux keyboard layout, e.g. `us`.
+    #[serde(default)]
+    pub keyboard: Option<String>,
+    /// Linux time zone, e.g. `UTC`.
+    #[serde(default)]
+    pub linux_time_zone: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -167,6 +206,14 @@ pub struct BackupPlan {
     /// Uncompressed size of all sources plus a safety margin.
     pub required_bytes: u64,
     pub free_bytes: u64,
+    /// Size of the bundle that is already on the drive; it stays until the new one is verified.
+    pub previous_bundle_bytes: u64,
+    /// Rough compressed size of the new bundle (the real size is only known after the build).
+    pub estimated_compressed_bytes: u64,
+    /// File system of the destination (`FAT32`, `NTFS`, ...).
+    pub filesystem: Option<String>,
+    /// Blobs are cut into 2 GiB parts because the destination is FAT-family.
+    pub fat32_split: bool,
     /// Blocking issues; the backup cannot start while any exist.
     pub problems: Vec<String>,
     pub notes: Vec<String>,
@@ -177,6 +224,8 @@ pub struct BackupPlan {
 pub enum BackupPhase {
     Compressing,
     Finalizing,
+    /// Every written chunk is re-read and compared with its blake3.
+    Verifying,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -188,6 +237,11 @@ pub struct BackupProgress {
     pub bytes_done: u64,
     pub bytes_total: u64,
     pub files_done: u64,
+    /// Chunks re-read so far / in total while `phase` is `verifying`.
+    pub verify_done: usize,
+    pub verify_total: usize,
+    /// The chunk that was just verified.
+    pub verify_item: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -202,6 +256,13 @@ pub struct BackupResult {
     pub skipped_files: Vec<SkippedFile>,
     /// Standalone copy of the agent next to the backups, for running after the format.
     pub agent_path: Option<String>,
+    /// Non-fatal problems: a boot snapshot that could not be taken, an answer file that was not
+    /// published because another program's file is in the way, ...
+    pub warnings: Vec<String>,
+    /// Non-Windows bootloader folders captured by the boot guard snapshot (`None` = not requested or failed).
+    pub boot_guard_loaders: Option<Vec<String>>,
+    /// Unattended-install files inside the bundle (`unattend\`) and, once committed, copied to the drive root.
+    pub unattend_files: Vec<String>,
 }
 
 // ---- Restore ---------------------------------------------------------------
@@ -255,6 +316,8 @@ pub struct RestoreItem {
     pub original_bytes: u64,
     /// Files of a split blob, in order; empty for a single `blob_file`.
     pub parts: Vec<crate::manifest::BlobPart>,
+    /// blake3 (hex) of a single-file blob as recorded in the manifest, if any.
+    pub blake3: Option<String>,
     /// Blob decoded fully, checksum matched and counts agree with the manifest.
     pub verified: bool,
     /// Files that already exist at the target.

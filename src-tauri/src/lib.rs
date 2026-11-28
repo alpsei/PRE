@@ -1,18 +1,40 @@
 mod analyzer;
 mod backup;
+mod boot_guard;
+mod cli;
 mod commands;
 mod compressor;
+mod host;
 mod manifest;
+mod migrate;
 mod models;
+mod pipeline;
+mod preview;
+mod recovery;
+mod registry;
 mod restore;
 mod scanner;
 mod storage;
+mod unattend;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // `--auto-restore`: on Windows the window opens on the restore step (unless `--headless`); on Linux
+    // it runs headless (the root service has no desktop) unless `--window`.
+    let launch = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(Some(args)) if cli::wants_window(&args, cli::this_os()) => Some(args),
+        Ok(Some(args)) => std::process::exit(cli::run(args)),
+        Ok(None) => None,
+        Err(e) => {
+            eprintln!("PRE: {e}\n{}", cli::USAGE);
+            std::process::exit(cli::EXIT_USAGE);
+        }
+    };
     storage::suppress_drive_dialogs();
     tauri::Builder::default()
         .manage(commands::JobState::default())
+        .manage(commands::LaunchState(launch))
+        .manage(commands::RestoreControlsState::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_agent_info,
             commands::get_risk_thresholds,
@@ -26,6 +48,13 @@ pub fn run() {
             commands::verify_restore,
             commands::start_restore,
             commands::cancel_job,
+            commands::get_launch_info,
+            commands::preview_migration,
+            commands::preview_boot_guard,
+            commands::preview_unattend,
+            commands::start_auto_restore,
+            commands::control_item,
+            commands::read_rescue_script,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

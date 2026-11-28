@@ -1,4 +1,5 @@
-// Mirrors src-tauri/src/models.rs. Keep in sync when IPC payloads change.
+// Mirrors src-tauri/src/models.rs, pipeline.rs, preview.rs and commands.rs.
+// Keep in sync when IPC payloads change.
 
 export interface AgentInfo {
   version: string;
@@ -72,15 +73,33 @@ export interface SkippedFile {
   reason: string;
 }
 
+// ---- Backup ----
+
 export interface AppSelection {
   name: string;
   version: string | null;
+}
+
+/** Which zero-touch install files to write. Disk selection is never part of them. */
+export interface UnattendRequest {
+  windows: boolean;
+  ubuntu: boolean;
+  fedora: boolean;
+  dry_run?: boolean;
+  language?: string | null;
+  windows_time_zone?: string | null;
+  locale?: string | null;
+  keyboard?: string | null;
+  linux_time_zone?: string | null;
 }
 
 export interface BackupRequest {
   target_root: string;
   apps: AppSelection[];
   custom_paths: string[];
+  /** Capture the dual-boot snapshot (needs administrator rights). */
+  boot_guard?: boolean;
+  unattend?: UnattendRequest | null;
 }
 
 export interface PlannedSource {
@@ -109,18 +128,28 @@ export interface BackupPlan {
   reinstall_only: PlannedApp[];
   required_bytes: number;
   free_bytes: number;
+  /** The bundle already on the drive; it stays until the new one is verified. */
+  previous_bundle_bytes: number;
+  /** Rough size of the new bundle; the real size is known after the build. */
+  estimated_compressed_bytes: number;
+  filesystem: string | null;
+  /** Blobs are cut into 2 GiB parts because the destination is FAT-family. */
+  fat32_split: boolean;
   problems: string[];
   notes: string[];
 }
 
 export interface BackupProgress {
-  phase: "compressing" | "finalizing";
+  phase: "compressing" | "finalizing" | "verifying";
   source_index: number;
   source_count: number;
   source_label: string;
   bytes_done: number;
   bytes_total: number;
   files_done: number;
+  verify_done: number;
+  verify_total: number;
+  verify_item: string | null;
 }
 
 export interface BackupResult {
@@ -132,9 +161,14 @@ export interface BackupResult {
   compressed_bytes: number;
   skipped_files: SkippedFile[];
   agent_path: string | null;
+  /** Non-fatal problems (boot snapshot not taken, answer file left alone, ...). */
+  warnings: string[];
+  /** Linux bootloader folders captured by the boot guard; null = not requested or failed. */
+  boot_guard_loaders: string[] | null;
+  unattend_files: string[];
 }
 
-// ---- Restore ----
+// ---- Detected backups ----
 
 export interface BackupSummary {
   backup_dir: string;
@@ -151,85 +185,152 @@ export interface DetectedBackups {
   backups: BackupSummary[];
 }
 
-export interface RestoreRequest {
-  backup_dir: string;
-  install_apps: boolean;
-  overwrite_existing: boolean;
-  dry_run: boolean;
-  sandbox_root: string | null;
+// ---- Wizard previews (preview.rs) ----
+
+export type TargetKind = "windows" | "ubuntu" | "fedora" | "arch";
+
+export interface PreviewApp {
+  name: string;
+  winget_id: string | null;
+  profile_templates: string[];
 }
 
-export interface BlobPart {
+export type Compat = "exact_match" | "alternative_available" | "os_exclusive" | "unrecognized";
+
+export interface ProfilePreview {
+  template: string;
+  migrates: boolean;
+  target: string | null;
+  only: string[];
+  reason: string | null;
+}
+
+export interface AppPreview {
+  name: string;
+  winget_id: string | null;
+  compat: Compat;
+  install: string | null;
+  alternatives: string[];
+  note: string | null;
+  profiles: ProfilePreview[];
+}
+
+export interface MigrationPreview {
+  target: TargetKind;
+  apps: AppPreview[];
+  summary: { exact_match: number; alternative_available: number; os_exclusive: number; unrecognized: number };
+}
+
+export interface EfiDirPreview {
+  name: string;
+  backed_up: boolean;
+  note: string | null;
+}
+
+export interface BootGuardPreview {
+  available: boolean;
+  reason: string | null;
+  esp_uuid: string | null;
+  efi_dirs: EfiDirPreview[];
+  firmware_entries: string[];
+  microsoft_untouched: boolean;
+}
+
+export interface AnswerFilePreview {
   file: string;
-  size_bytes: number;
-}
-
-export interface RestoreItem {
-  kind: "app" | "custom";
-  label: string;
-  blob_file: string;
-  target_path: string;
-  file_count: number;
-  original_bytes: number;
-  /** Files of a split blob, in order; empty for a single blob file. */
-  parts: BlobPart[];
-  verified: boolean;
-  existing_files: number;
-  problem: string | null;
-}
-
-export interface PlannedInstall {
-  id: string;
-  names: string[];
-}
-
-export interface RestorePlan {
-  backup_dir: string;
-  created_at: string;
-  items: RestoreItem[];
-  installs: PlannedInstall[];
-  manual_apps: string[];
-  winget_version: string | null;
+  family: "windows" | "ubuntu" | "fedora";
+  bytes: number;
+  interactive_partitioning: boolean;
   problems: string[];
 }
 
-export type InstallStatus =
-  | "installed"
-  | "already_installed"
-  | "reboot_required"
-  | "not_found"
-  | "failed"
-  | "planned"
-  | "skipped";
-
-export interface InstallResult {
-  id: string;
-  name: string;
-  status: InstallStatus;
-  detail: string;
+export interface UnattendPreview {
+  files: AnswerFilePreview[];
+  all_interactive: boolean;
 }
 
-export interface ItemResult {
-  label: string;
-  target_path: string;
-  status: "restored" | "planned" | "failed";
-  files_written: number;
-  files_kept: number;
-  detail: string;
-}
+// ---- Restore: launch, telemetry, report (pipeline.rs, commands.rs) ----
 
-export interface RestoreReport {
+export interface LaunchInfo {
+  auto_restore: boolean;
   dry_run: boolean;
-  installs: InstallResult[];
-  items: ItemResult[];
-  manual_apps: string[];
+  bundle: string | null;
+  target_user: string | null;
+  os: string;
 }
 
-export interface RestoreProgress {
-  phase: "verifying" | "installing" | "extracting";
-  step: number;
-  total_steps: number;
-  label: string;
+export interface AutoRestoreRequest {
+  dry_run: boolean;
+  bundle: string | null;
+  target_user: string | null;
+}
+
+export type Track = "gate" | "a" | "b" | "build";
+export type Stage =
+  | "verify"
+  | "files"
+  | "registry"
+  | "boot_guard"
+  | "wait_network"
+  | "packages"
+  | "extensions"
+  | "finished"
+  | "compress"
+  | "verify_bundle";
+export type ItemState = "started" | "progress" | "done" | "skipped" | "retrying" | "failed" | "waiting" | "planned";
+
+export interface RescueInfo {
+  old_uuid: string | null;
+  new_uuid: string | null;
+  script_path: string | null;
+}
+
+export interface TelemetryEvent {
+  track: Track;
+  stage: Stage;
+  state: ItemState;
+  item: string | null;
+  detail: string | null;
+  attempt: [number, number] | null;
+  done: number;
+  total: number;
   bytes_done: number;
   bytes_total: number;
+  throughput_bps: number | null;
+  items_per_min: number | null;
+  eta_secs: number | null;
+  rescue: RescueInfo | null;
+}
+
+export type OutcomeStatus = "done" | "planned" | "skipped" | "failed";
+
+export interface Outcome {
+  label: string;
+  status: OutcomeStatus;
+  detail: string;
+  attempts: number;
+}
+
+export interface FileOutcome {
+  label: string;
+  target: string;
+  status: OutcomeStatus;
+  files_written: number;
+  files_kept: number;
+  files_filtered: number;
+  detail: string;
+  skipped: SkippedFile[];
+}
+
+export interface PipelineReport {
+  dry_run: boolean;
+  source_os: "windows" | "linux";
+  target_os: "windows" | "linux";
+  gate: { chunks_verified: number; bytes_verified: number; boot_files_verified: number; legacy_unchecked: boolean };
+  files: FileOutcome[];
+  registry: Outcome[];
+  boot: { result: "not_in_bundle" | "skipped" | "recovered" | "failed"; detail?: unknown };
+  packages: Outcome[];
+  extensions: Outcome[];
+  warnings: string[];
 }

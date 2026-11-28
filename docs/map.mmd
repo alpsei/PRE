@@ -1,0 +1,223 @@
+%% PRE whole-project map. Source of truth for docs/map.html (rebuilt from the repo, backfill at Step 5).
+%% Tags: P1-P4 = original phases, S1-S6 = PRE_RECOVERY upgrade steps. "~S6" = changed in S6.
+%% Colors (current step = S6): green = new, yellow = changed, red = removed (kept one step), neutral = untouched, grey-blue box = external.
+flowchart TB
+  subgraph UI["Arayüz src/ (TypeScript)"]
+    UI_MAIN["main.ts<br/>P1 ~S6"]
+    UI_WIZ["wizard.ts · rail<br/>S6"]
+    UI_STEP1["step1.ts<br/>S6"]
+    UI_STEP2["step2.ts<br/>S6"]
+    UI_STEP3["step3.ts<br/>S6"]
+    UI_STEP4["step4.ts<br/>S6"]
+    UI_APPS["apps.ts<br/>P3 ~S6"]
+    UI_STOR["storage.ts<br/>P3 ~S6"]
+    UI_GAUGE["gauge.ts · state.ts<br/>S6"]
+    UI_SHARED["ipc.ts · dom.ts · types.ts<br/>P1 ~S6"]
+    UI_MOCK["mock.ts (yalnız preview)<br/>S6"]
+    UI_BACK["backup.ts<br/>P3 kaldırıldı S6"]
+    UI_REST["restore.ts<br/>P4 kaldırıldı S6"]
+  end
+
+  subgraph CORE["Giriş ve IPC (Rust)"]
+    ENTRY["main.rs · lib.rs<br/>P1 ~S6"]
+    CMD["commands.rs<br/>P1 ~S6"]
+    MODELS["models.rs<br/>P1 ~S6"]
+    CLI["cli.rs<br/>S5 ~S6"]
+    PREVIEW["preview.rs<br/>S6"]
+  end
+
+  subgraph SCANNING["Tarama ve ölçüm"]
+    SCAN["scanner/<br/>P2 ~S6"]
+    ANALYZER["analyzer.rs<br/>P2 ~S1"]
+    STORAGE["storage.rs<br/>P3"]
+  end
+
+  subgraph BACKUPING["Yedekleme"]
+    BACKUP["backup.rs<br/>P3 ~S6"]
+    COMPRESSOR["compressor.rs<br/>P3 ~S5"]
+    MANIFEST["manifest.rs<br/>P3 ~S5"]
+  end
+
+  subgraph RECOVERY["recovery/ (paket bütünlüğü)"]
+    BUNDLE["bundle.rs<br/>S1 ~S6"]
+    INTEGRITY["integrity.rs<br/>S1 ~S6"]
+  end
+
+  subgraph RESTORING["Geri yükleme"]
+    RESTORE["restore.rs<br/>P4 ~S5"]
+    PIPELINE["pipeline.rs<br/>S5 ~S6"]
+    REGISTRY["registry.rs<br/>S5 ~S6"]
+    HOST["host.rs<br/>S5"]
+  end
+
+  subgraph BOOT["boot_guard/ (dual-boot koruması)"]
+    BG_CORE["mod · uuid · parse<br/>S3"]
+    BG_SNAP["snapshot · diff<br/>S3"]
+    BG_REC["recover · fstab<br/>S3"]
+    BG_WIN["windows.rs<br/>S3"]
+  end
+
+  subgraph MIGRATE["migrate/ (çapraz OS)"]
+    MIG_PKG["packages.rs<br/>S4"]
+    MIG_PATH["paths.rs<br/>S4 ~S6"]
+    MIG_EXT["extensions.rs<br/>S4"]
+  end
+
+  subgraph UNATTEND["unattend/ (cevap dosyaları)"]
+    UN_WIN["autounattend.rs<br/>S2"]
+    UN_LIN["linux_export.rs<br/>S4"]
+    UN_SAFE["safety.rs<br/>S6"]
+  end
+
+  subgraph EXTERNAL["Dış dünya"]
+    X_DRIVE["USB / yedek sürücüsü"]
+    X_WINREG["Windows Registry"]
+    X_ESP["EFI System Partition"]
+    X_WINGET["winget"]
+    X_LINPM["apt · dnf · pacman · flatpak"]
+    X_CODE["VS Code CLI"]
+    X_NET["İnternet"]
+  end
+
+  UI_MAIN --> UI_WIZ
+  UI_WIZ --> UI_STEP1
+  UI_WIZ --> UI_STEP2
+  UI_WIZ --> UI_STEP3
+  UI_WIZ --> UI_STEP4
+  UI_WIZ --> UI_GAUGE
+  UI_STEP1 --> UI_APPS
+  UI_STEP1 --> UI_STOR
+  UI_STEP1 --> UI_SHARED
+  UI_STEP2 --> UI_SHARED
+  UI_STEP3 --> UI_SHARED
+  UI_STEP3 --> UI_GAUGE
+  UI_STEP4 --> UI_SHARED
+  UI_SHARED -.->|?mock| UI_MOCK
+  UI_SHARED -->|invoke / event| CMD
+  UI_BACK -.- UI_SHARED
+  UI_REST -.- UI_SHARED
+  ENTRY --> CMD
+  ENTRY -->|auto-restore| CLI
+  CMD --- MODELS
+  CMD --> SCAN
+  CMD --> ANALYZER
+  CMD --> STORAGE
+  CMD --> BACKUP
+  CMD --> RESTORE
+  CMD -->|start_auto_restore| PIPELINE
+  CMD --> PREVIEW
+  CLI --> PIPELINE
+
+  PREVIEW --> MIG_PKG
+  PREVIEW --> MIG_PATH
+  PREVIEW --> BG_CORE
+  PREVIEW --> UN_SAFE
+  UN_SAFE --> UN_WIN
+  UN_SAFE --> UN_LIN
+  BACKUP --> REGISTRY
+
+  SCAN --> X_WINREG
+  STORAGE --> X_DRIVE
+
+  BACKUP --> SCAN
+  BACKUP --> ANALYZER
+  BACKUP --> STORAGE
+  BACKUP --> COMPRESSOR
+  BACKUP --> MANIFEST
+  BACKUP --> BUNDLE
+  BACKUP --> BG_SNAP
+  BACKUP --> UN_WIN
+  BACKUP --> UN_LIN
+  BACKUP --> MIG_EXT
+  BACKUP --> X_DRIVE
+  BUNDLE --> INTEGRITY
+
+  RESTORE --> MANIFEST
+  RESTORE --> BUNDLE
+  RESTORE --> INTEGRITY
+  RESTORE --> COMPRESSOR
+  RESTORE --> X_WINGET
+
+  PIPELINE --> MANIFEST
+  PIPELINE --> BUNDLE
+  PIPELINE --> INTEGRITY
+  PIPELINE --> COMPRESSOR
+  PIPELINE --> MIG_PATH
+  PIPELINE --> MIG_PKG
+  PIPELINE --> MIG_EXT
+  PIPELINE --> REGISTRY
+  PIPELINE --> BG_REC
+  PIPELINE --> RESTORE
+  PIPELINE --> HOST
+  REGISTRY --> X_WINREG
+  HOST --> X_NET
+  HOST --> X_LINPM
+  HOST --> X_CODE
+  HOST --> X_WINGET
+
+  BG_SNAP --> BG_CORE
+  BG_REC --> BG_CORE
+  BG_REC --> BG_SNAP
+  BG_WIN -->|BootOps| BG_CORE
+  BG_WIN --> X_ESP
+  PIPELINE -->|BootOps| BG_WIN
+
+  classDef same fill:#eceae2,stroke:#8a8878,color:#1d1d1b;
+  classDef newc fill:#9fe0a8,stroke:#2f7a3d,color:#1d1d1b;
+  classDef chg fill:#ffe58f,stroke:#9a7b00,color:#1d1d1b;
+  classDef rem fill:#f6e0db,stroke:#b3402f,stroke-dasharray:5 3,color:#7a2a1f;
+  classDef ext fill:#cfd8e3,stroke:#4a5d78,color:#1d1d1b;
+
+  class UI_WIZ,UI_STEP1,UI_STEP2,UI_STEP3,UI_STEP4,UI_GAUGE,UI_MOCK,PREVIEW,UN_SAFE newc;
+  class UI_MAIN,UI_APPS,UI_STOR,UI_SHARED,ENTRY,CMD,MODELS,CLI,SCAN,BACKUP,BUNDLE,INTEGRITY,PIPELINE,REGISTRY,MIG_PATH chg;
+  class UI_BACK,UI_REST rem;
+  class COMPRESSOR,MANIFEST,ANALYZER,STORAGE,RESTORE,HOST,BG_CORE,BG_SNAP,BG_REC,BG_WIN,MIG_PKG,MIG_EXT,UN_WIN,UN_LIN same;
+  class X_DRIVE,X_WINREG,X_ESP,X_WINGET,X_LINPM,X_CODE,X_NET ext;
+
+  click UI_MAIN href "#card-UI_MAIN"
+  click UI_APPS href "#card-UI_APPS"
+  click UI_STOR href "#card-UI_STOR"
+  click UI_BACK href "#card-UI_BACK"
+  click UI_REST href "#card-UI_REST"
+  click UI_SHARED href "#card-UI_SHARED"
+  click ENTRY href "#card-ENTRY"
+  click CMD href "#card-CMD"
+  click MODELS href "#card-MODELS"
+  click CLI href "#card-CLI"
+  click SCAN href "#card-SCAN"
+  click ANALYZER href "#card-ANALYZER"
+  click STORAGE href "#card-STORAGE"
+  click BACKUP href "#card-BACKUP"
+  click COMPRESSOR href "#card-COMPRESSOR"
+  click MANIFEST href "#card-MANIFEST"
+  click BUNDLE href "#card-BUNDLE"
+  click INTEGRITY href "#card-INTEGRITY"
+  click RESTORE href "#card-RESTORE"
+  click PIPELINE href "#card-PIPELINE"
+  click REGISTRY href "#card-REGISTRY"
+  click HOST href "#card-HOST"
+  click BG_CORE href "#card-BG_CORE"
+  click BG_SNAP href "#card-BG_SNAP"
+  click BG_REC href "#card-BG_REC"
+  click BG_WIN href "#card-BG_WIN"
+  click MIG_PKG href "#card-MIG_PKG"
+  click MIG_PATH href "#card-MIG_PATH"
+  click MIG_EXT href "#card-MIG_EXT"
+  click UN_WIN href "#card-UN_WIN"
+  click UN_LIN href "#card-UN_LIN"
+  click X_DRIVE href "#card-X_DRIVE"
+  click X_WINREG href "#card-X_WINREG"
+  click X_ESP href "#card-X_ESP"
+  click X_WINGET href "#card-X_WINGET"
+  click X_LINPM href "#card-X_LINPM"
+  click X_CODE href "#card-X_CODE"
+  click X_NET href "#card-X_NET"
+  click UI_WIZ href "#card-UI_WIZ"
+  click UI_STEP1 href "#card-UI_STEP1"
+  click UI_STEP2 href "#card-UI_STEP2"
+  click UI_STEP3 href "#card-UI_STEP3"
+  click UI_STEP4 href "#card-UI_STEP4"
+  click UI_GAUGE href "#card-UI_GAUGE"
+  click UI_MOCK href "#card-UI_MOCK"
+  click PREVIEW href "#card-PREVIEW"
+  click UN_SAFE href "#card-UN_SAFE"

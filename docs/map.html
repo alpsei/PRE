@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PRE Proje Haritası</title>
+<style>
+  :root { --bg:#fafaf7; --fg:#1d1d1b; --muted:#66655f; --card:#fff; --line:#e2e1da; --new:#9fe0a8; --chg:#ffe58f; --same:#eceae2; --ext:#cfd8e3; --plan:#c0392b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161614; --fg:#ecebe5; --muted:#a3a29a; --card:#1f1f1c; --line:#33322e; --same:#3a3934; --ext:#2c3644; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 system-ui, sans-serif; }
+  main { max-width:1040px; margin:0 auto; padding:32px 16px 80px; }
+  h1 { font-size:1.6rem; margin:0 0 4px; } h2 { font-size:1.2rem; margin:40px 0 12px; }
+  p.sub { color:var(--muted); margin:0 0 12px; }
+  .legend span { display:inline-block; padding:2px 10px; border-radius:999px; margin:0 8px 6px 0; font-size:.85rem; color:#1d1d1b; border:1px solid var(--line); }
+  .diagram { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; overflow-x:auto; }
+  .warn { background:var(--card); border:1px solid var(--line); border-left:4px solid #b7791f; border-radius:6px; padding:8px 14px; margin:12px 0; font-size:.92rem; }
+  nav.toc { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+  nav.toc a { font-size:.82rem; padding:2px 8px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:inherit; text-decoration:none; }
+  .card { background:var(--card); border:1px solid var(--line); border-left:6px solid var(--line); border-radius:10px; padding:10px 16px; margin:12px 0; scroll-margin-top:12px; }
+  .card.newc { border-left-color:#2f7a3d; } .card.chg { border-left-color:#9a7b00; } .card.plan { border-left:6px dashed var(--plan); } .card.rem { border-left:6px dashed var(--plan); opacity:.75; } .card.ext { border-left-color:#4a5d78; } .card.same { border-left-color:#8a8878; }
+  .card:target { outline:2px solid #2f7a3d; }
+  .card header { display:flex; flex-wrap:wrap; gap:8px; align-items:baseline; }
+  .card h3 { margin:0; font-size:1.02rem; } .tag, .st { font-size:.78rem; padding:1px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
+  dl { margin:8px 0; display:grid; grid-template-columns:max-content 1fr; gap:3px 14px; } dt { color:var(--muted); font-size:.88rem; } dd { margin:0; }
+  dl.b { border-top:1px dashed var(--line); padding-top:8px; } summary { cursor:pointer; color:var(--muted); font-size:.88rem; }
+  ol.hist { list-style:none; padding:0; } ol.hist li { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 14px; margin:8px 0; }
+  dl.gloss { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 16px; }
+  details.src pre { overflow-x:auto; background:var(--card); border:1px solid var(--line); padding:10px; font-size:.8rem; }
+  code { font:.9em ui-monospace, Consolas, monospace; }
+  @media (max-width:640px) { dl { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>PRE Proje Haritası (tüm proje, Faz 1-4 + Adım 1-6)</h1>
+  <p class="sub">Gerçek repodan yeniden kuruldu: 2026-11-28. Kaynak: <code>docs/map.mmd</code>. Etiketler: P1-P4 = ilk fazlar, S1-S6 = PRE_RECOVERY adımları, ~S6 = S6'da değişti.</p>
+  <div class="warn"><b>Adım 6 haritası kodla birlikte güncellendi; Faz 1-5 kısımları önceden geriye dönük kurulmuştu ve kısmen çıkarımdır.</b> Git'te yalnızca 5 commit var; Adım 1-6 commit'lenmemiş. Arayüz (step1-4, gauge) gerçek arka uçla çalıştırılmadı (kural: tauri dev yok); yalnızca örnek veriyle tarayıcı önizlemesinde görüldü. <code>UI_BACK</code> ve <code>UI_REST</code> bir adım boyunca kırmızı kalır, sonra haritadan çıkar.</div>
+  <p class="legend">
+    <span style="background:var(--same)">dokunulmadı</span><span style="background:var(--new)">yeni (S6)</span><span style="background:var(--chg)">değişti (S6)</span>
+    <span style="background:#f6e0db;border:1px dashed var(--plan)">kaldırıldı (S6, bir adım görünür)</span><span style="background:var(--ext)">dış sistem</span>
+    &nbsp; Kutuya tıklayınca açıklama kartına gidilir.
+  </p>
+  <div class="diagram"><pre class="mermaid" id="mmd">
+%% PRE whole-project map. Source of truth for docs/map.html (rebuilt from the repo, backfill at Step 5).
+%% Tags: P1-P4 = original phases, S1-S6 = PRE_RECOVERY upgrade steps. &quot;~S6&quot; = changed in S6.
+%% Colors (current step = S6): green = new, yellow = changed, red = removed (kept one step), neutral = untouched, grey-blue box = external.
+flowchart TB
+  subgraph UI[&quot;Arayüz src/ (TypeScript)&quot;]
+    UI_MAIN[&quot;main.ts&lt;br/&gt;P1 ~S6&quot;]
+    UI_WIZ[&quot;wizard.ts · rail&lt;br/&gt;S6&quot;]
+    UI_STEP1[&quot;step1.ts&lt;br/&gt;S6&quot;]
+    UI_STEP2[&quot;step2.ts&lt;br/&gt;S6&quot;]
+    UI_STEP3[&quot;step3.ts&lt;br/&gt;S6&quot;]
+    UI_STEP4[&quot;step4.ts&lt;br/&gt;S6&quot;]
+    UI_APPS[&quot;apps.ts&lt;br/&gt;P3 ~S6&quot;]
+    UI_STOR[&quot;storage.ts&lt;br/&gt;P3 ~S6&quot;]
+    UI_GAUGE[&quot;gauge.ts · state.ts&lt;br/&gt;S6&quot;]
+    UI_SHARED[&quot;ipc.ts · dom.ts · types.ts&lt;br/&gt;P1 ~S6&quot;]
+    UI_MOCK[&quot;mock.ts (yalnız preview)&lt;br/&gt;S6&quot;]
+    UI_BACK[&quot;backup.ts&lt;br/&gt;P3 kaldırıldı S6&quot;]
+    UI_REST[&quot;restore.ts&lt;br/&gt;P4 kaldırıldı S6&quot;]
+  end
+
+  subgraph CORE[&quot;Giriş ve IPC (Rust)&quot;]
+    ENTRY[&quot;main.rs · lib.rs&lt;br/&gt;P1 ~S6&quot;]
+    CMD[&quot;commands.rs&lt;br/&gt;P1 ~S6&quot;]
+    MODELS[&quot;models.rs&lt;br/&gt;P1 ~S6&quot;]
+    CLI[&quot;cli.rs&lt;br/&gt;S5 ~S6&quot;]
+    PREVIEW[&quot;preview.rs&lt;br/&gt;S6&quot;]
+  end
+
+  subgraph SCANNING[&quot;Tarama ve ölçüm&quot;]
+    SCAN[&quot;scanner/&lt;br/&gt;P2 ~S6&quot;]
+    ANALYZER[&quot;analyzer.rs&lt;br/&gt;P2 ~S1&quot;]
+    STORAGE[&quot;storage.rs&lt;br/&gt;P3&quot;]
+  end
+
+  subgraph BACKUPING[&quot;Yedekleme&quot;]
+    BACKUP[&quot;backup.rs&lt;br/&gt;P3 ~S6&quot;]
+    COMPRESSOR[&quot;compressor.rs&lt;br/&gt;P3 ~S5&quot;]
+    MANIFEST[&quot;manifest.rs&lt;br/&gt;P3 ~S5&quot;]
+  end
+
+  subgraph RECOVERY[&quot;recovery/ (paket bütünlüğü)&quot;]
+    BUNDLE[&quot;bundle.rs&lt;br/&gt;S1 ~S6&quot;]
+    INTEGRITY[&quot;integrity.rs&lt;br/&gt;S1 ~S6&quot;]
+  end
+
+  subgraph RESTORING[&quot;Geri yükleme&quot;]
+    RESTORE[&quot;restore.rs&lt;br/&gt;P4 ~S5&quot;]
+    PIPELINE[&quot;pipeline.rs&lt;br/&gt;S5 ~S6&quot;]
+    REGISTRY[&quot;registry.rs&lt;br/&gt;S5 ~S6&quot;]
+    HOST[&quot;host.rs&lt;br/&gt;S5&quot;]
+  end
+
+  subgraph BOOT[&quot;boot_guard/ (dual-boot koruması)&quot;]
+    BG_CORE[&quot;mod · uuid · parse&lt;br/&gt;S3&quot;]
+    BG_SNAP[&quot;snapshot · diff&lt;br/&gt;S3&quot;]
+    BG_REC[&quot;recover · fstab&lt;br/&gt;S3&quot;]
+    BG_WIN[&quot;windows.rs&lt;br/&gt;S3&quot;]
+  end
+
+  subgraph MIGRATE[&quot;migrate/ (çapraz OS)&quot;]
+    MIG_PKG[&quot;packages.rs&lt;br/&gt;S4&quot;]
+    MIG_PATH[&quot;paths.rs&lt;br/&gt;S4 ~S6&quot;]
+    MIG_EXT[&quot;extensions.rs&lt;br/&gt;S4&quot;]
+  end
+
+  subgraph UNATTEND[&quot;unattend/ (cevap dosyaları)&quot;]
+    UN_WIN[&quot;autounattend.rs&lt;br/&gt;S2&quot;]
+    UN_LIN[&quot;linux_export.rs&lt;br/&gt;S4&quot;]
+    UN_SAFE[&quot;safety.rs&lt;br/&gt;S6&quot;]
+  end
+
+  subgraph EXTERNAL[&quot;Dış dünya&quot;]
+    X_DRIVE[&quot;USB / yedek sürücüsü&quot;]
+    X_WINREG[&quot;Windows Registry&quot;]
+    X_ESP[&quot;EFI System Partition&quot;]
+    X_WINGET[&quot;winget&quot;]
+    X_LINPM[&quot;apt · dnf · pacman · flatpak&quot;]
+    X_CODE[&quot;VS Code CLI&quot;]
+    X_NET[&quot;İnternet&quot;]
+  end
+
+  UI_MAIN --&gt; UI_WIZ
+  UI_WIZ --&gt; UI_STEP1
+  UI_WIZ --&gt; UI_STEP2
+  UI_WIZ --&gt; UI_STEP3
+  UI_WIZ --&gt; UI_STEP4
+  UI_WIZ --&gt; UI_GAUGE
+  UI_STEP1 --&gt; UI_APPS
+  UI_STEP1 --&gt; UI_STOR
+  UI_STEP1 --&gt; UI_SHARED
+  UI_STEP2 --&gt; UI_SHARED
+  UI_STEP3 --&gt; UI_SHARED
+  UI_STEP3 --&gt; UI_GAUGE
+  UI_STEP4 --&gt; UI_SHARED
+  UI_SHARED -.-&gt;|?mock| UI_MOCK
+  UI_SHARED --&gt;|invoke / event| CMD
+  UI_BACK -.- UI_SHARED
+  UI_REST -.- UI_SHARED
+  ENTRY --&gt; CMD
+  ENTRY --&gt;|auto-restore| CLI
+  CMD --- MODELS
+  CMD --&gt; SCAN
+  CMD --&gt; ANALYZER
+  CMD --&gt; STORAGE
+  CMD --&gt; BACKUP
+  CMD --&gt; RESTORE
+  CMD --&gt;|start_auto_restore| PIPELINE
+  CMD --&gt; PREVIEW
+  CLI --&gt; PIPELINE
+
+  PREVIEW --&gt; MIG_PKG
+  PREVIEW --&gt; MIG_PATH
+  PREVIEW --&gt; BG_CORE
+  PREVIEW --&gt; UN_SAFE
+  UN_SAFE --&gt; UN_WIN
+  UN_SAFE --&gt; UN_LIN
+  BACKUP --&gt; REGISTRY
+
+  SCAN --&gt; X_WINREG
+  STORAGE --&gt; X_DRIVE
+
+  BACKUP --&gt; SCAN
+  BACKUP --&gt; ANALYZER
+  BACKUP --&gt; STORAGE
+  BACKUP --&gt; COMPRESSOR
+  BACKUP --&gt; MANIFEST
+  BACKUP --&gt; BUNDLE
+  BACKUP --&gt; BG_SNAP
+  BACKUP --&gt; UN_WIN
+  BACKUP --&gt; UN_LIN
+  BACKUP --&gt; MIG_EXT
+  BACKUP --&gt; X_DRIVE
+  BUNDLE --&gt; INTEGRITY
+
+  RESTORE --&gt; MANIFEST
+  RESTORE --&gt; BUNDLE
+  RESTORE --&gt; INTEGRITY
+  RESTORE --&gt; COMPRESSOR
+  RESTORE --&gt; X_WINGET
+
+  PIPELINE --&gt; MANIFEST
+  PIPELINE --&gt; BUNDLE
+  PIPELINE --&gt; INTEGRITY
+  PIPELINE --&gt; COMPRESSOR
+  PIPELINE --&gt; MIG_PATH
+  PIPELINE --&gt; MIG_PKG
+  PIPELINE --&gt; MIG_EXT
+  PIPELINE --&gt; REGISTRY
+  PIPELINE --&gt; BG_REC
+  PIPELINE --&gt; RESTORE
+  PIPELINE --&gt; HOST
+  REGISTRY --&gt; X_WINREG
+  HOST --&gt; X_NET
+  HOST --&gt; X_LINPM
+  HOST --&gt; X_CODE
+  HOST --&gt; X_WINGET
+
+  BG_SNAP --&gt; BG_CORE
+  BG_REC --&gt; BG_CORE
+  BG_REC --&gt; BG_SNAP
+  BG_WIN --&gt;|BootOps| BG_CORE
+  BG_WIN --&gt; X_ESP
+  PIPELINE --&gt;|BootOps| BG_WIN
+
+  classDef same fill:#eceae2,stroke:#8a8878,color:#1d1d1b;
+  classDef newc fill:#9fe0a8,stroke:#2f7a3d,color:#1d1d1b;
+  classDef chg fill:#ffe58f,stroke:#9a7b00,color:#1d1d1b;
+  classDef rem fill:#f6e0db,stroke:#b3402f,stroke-dasharray:5 3,color:#7a2a1f;
+  classDef ext fill:#cfd8e3,stroke:#4a5d78,color:#1d1d1b;
+
+  class UI_WIZ,UI_STEP1,UI_STEP2,UI_STEP3,UI_STEP4,UI_GAUGE,UI_MOCK,PREVIEW,UN_SAFE newc;
+  class UI_MAIN,UI_APPS,UI_STOR,UI_SHARED,ENTRY,CMD,MODELS,CLI,SCAN,BACKUP,BUNDLE,INTEGRITY,PIPELINE,REGISTRY,MIG_PATH chg;
+  class UI_BACK,UI_REST rem;
+  class COMPRESSOR,MANIFEST,ANALYZER,STORAGE,RESTORE,HOST,BG_CORE,BG_SNAP,BG_REC,BG_WIN,MIG_PKG,MIG_EXT,UN_WIN,UN_LIN same;
+  class X_DRIVE,X_WINREG,X_ESP,X_WINGET,X_LINPM,X_CODE,X_NET ext;
+
+  click UI_MAIN href &quot;#card-UI_MAIN&quot;
+  click UI_APPS href &quot;#card-UI_APPS&quot;
+  click UI_STOR href &quot;#card-UI_STOR&quot;
+  click UI_BACK href &quot;#card-UI_BACK&quot;
+  click UI_REST href &quot;#card-UI_REST&quot;
+  click UI_SHARED href &quot;#card-UI_SHARED&quot;
+  click ENTRY href &quot;#card-ENTRY&quot;
+  click CMD href &quot;#card-CMD&quot;
+  click MODELS href &quot;#card-MODELS&quot;
+  click CLI href &quot;#card-CLI&quot;
+  click SCAN href &quot;#card-SCAN&quot;
+  click ANALYZER href &quot;#card-ANALYZER&quot;
+  click STORAGE href &quot;#card-STORAGE&quot;
+  click BACKUP href &quot;#card-BACKUP&quot;
+  click COMPRESSOR href &quot;#card-COMPRESSOR&quot;
+  click MANIFEST href &quot;#card-MANIFEST&quot;
+  click BUNDLE href &quot;#card-BUNDLE&quot;
+  click INTEGRITY href &quot;#card-INTEGRITY&quot;
+  click RESTORE href &quot;#card-RESTORE&quot;
+  click PIPELINE href &quot;#card-PIPELINE&quot;
+  click REGISTRY href &quot;#card-REGISTRY&quot;
+  click HOST href &quot;#card-HOST&quot;
+  click BG_CORE href &quot;#card-BG_CORE&quot;
+  click BG_SNAP href &quot;#card-BG_SNAP&quot;
+  click BG_REC href &quot;#card-BG_REC&quot;
+  click BG_WIN href &quot;#card-BG_WIN&quot;
+  click MIG_PKG href &quot;#card-MIG_PKG&quot;
+  click MIG_PATH href &quot;#card-MIG_PATH&quot;
+  click MIG_EXT href &quot;#card-MIG_EXT&quot;
+  click UN_WIN href &quot;#card-UN_WIN&quot;
+  click UN_LIN href &quot;#card-UN_LIN&quot;
+  click X_DRIVE href &quot;#card-X_DRIVE&quot;
+  click X_WINREG href &quot;#card-X_WINREG&quot;
+  click X_ESP href &quot;#card-X_ESP&quot;
+  click X_WINGET href &quot;#card-X_WINGET&quot;
+  click X_LINPM href &quot;#card-X_LINPM&quot;
+  click X_CODE href &quot;#card-X_CODE&quot;
+  click X_NET href &quot;#card-X_NET&quot;
+  click UI_WIZ href &quot;#card-UI_WIZ&quot;
+  click UI_STEP1 href &quot;#card-UI_STEP1&quot;
+  click UI_STEP2 href &quot;#card-UI_STEP2&quot;
+  click UI_STEP3 href &quot;#card-UI_STEP3&quot;
+  click UI_STEP4 href &quot;#card-UI_STEP4&quot;
+  click UI_GAUGE href &quot;#card-UI_GAUGE&quot;
+  click UI_MOCK href &quot;#card-UI_MOCK&quot;
+  click PREVIEW href &quot;#card-PREVIEW&quot;
+  click UN_SAFE href &quot;#card-UN_SAFE&quot;
+
+  </pre></div>
+
+  <h2>Bileşen kartları (47)</h2>
+  <nav class="toc"><a href="#card-UI_MAIN">UI_MAIN</a><a href="#card-UI_APPS">UI_APPS</a><a href="#card-UI_STOR">UI_STOR</a><a href="#card-UI_BACK">UI_BACK</a><a href="#card-UI_REST">UI_REST</a><a href="#card-UI_SHARED">UI_SHARED</a><a href="#card-UI_WIZ">UI_WIZ</a><a href="#card-ENTRY">ENTRY</a><a href="#card-CMD">CMD</a><a href="#card-MODELS">MODELS</a><a href="#card-CLI">CLI</a><a href="#card-SCAN">SCAN</a><a href="#card-ANALYZER">ANALYZER</a><a href="#card-STORAGE">STORAGE</a><a href="#card-BACKUP">BACKUP</a><a href="#card-COMPRESSOR">COMPRESSOR</a><a href="#card-MANIFEST">MANIFEST</a><a href="#card-BUNDLE">BUNDLE</a><a href="#card-INTEGRITY">INTEGRITY</a><a href="#card-RESTORE">RESTORE</a><a href="#card-PIPELINE">PIPELINE</a><a href="#card-REGISTRY">REGISTRY</a><a href="#card-HOST">HOST</a><a href="#card-BG_CORE">BG_CORE</a><a href="#card-BG_SNAP">BG_SNAP</a><a href="#card-BG_REC">BG_REC</a><a href="#card-BG_WIN">BG_WIN</a><a href="#card-MIG_PKG">MIG_PKG</a><a href="#card-MIG_PATH">MIG_PATH</a><a href="#card-MIG_EXT">MIG_EXT</a><a href="#card-UN_WIN">UN_WIN</a><a href="#card-UN_LIN">UN_LIN</a><a href="#card-X_DRIVE">X_DRIVE</a><a href="#card-X_WINREG">X_WINREG</a><a href="#card-X_ESP">X_ESP</a><a href="#card-X_WINGET">X_WINGET</a><a href="#card-X_LINPM">X_LINPM</a><a href="#card-X_CODE">X_CODE</a><a href="#card-X_NET">X_NET</a><a href="#card-UI_STEP1">UI_STEP1</a><a href="#card-UI_STEP2">UI_STEP2</a><a href="#card-UI_STEP3">UI_STEP3</a><a href="#card-UI_STEP4">UI_STEP4</a><a href="#card-UI_GAUGE">UI_GAUGE</a><a href="#card-UI_MOCK">UI_MOCK</a><a href="#card-PREVIEW">PREVIEW</a><a href="#card-UN_SAFE">UN_SAFE</a></nav>
+  <article class="card chg" id="card-UI_MAIN"><header><h3>main.ts (başlangıç)</h3><span class="tag">P1 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Uygulama açılınca başlatma bilgisini (--auto-restore var mı) okur ve sihirbazı kurar; otomatik geri yüklemede doğrudan 4. adımı açar.</dd><dt>Nerede</dt><dd>src/main.ts</dd><dt>Kimle konuşur</dt><dd>ipc.ts ile get_launch_info çağırır; wizard.ts&#x27;i bağlar.</dd><dt>Neden var</dt><dd>Olmazsa pencere açılır ama --auto-restore ile başlatıldığı anlaşılmaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Tek giriş, başlatma bayrakları Rust&#x27;tan gelir; tarayıcı önizlemesinde ?step=N ile adım atlanır.</dd><dt>Reddedilen alternatif</dt><dd>Başlatma bilgisini URL&#x27;den okumak: gerçek uygulamada güvenilmez.</dd><dt>Maliyet</dt><dd>Gerçek arka uçla çalıştırılmadı (kural: tauri dev yok).</dd><dt>İlgili kavram</dt><dd>Uygulama başlatma (bootstrapping).</dd></dl></details></article>
+<article class="card chg" id="card-UI_APPS"><header><h3>apps.ts (uygulama listesi)</h3><span class="tag">P3 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Taranan uygulamaları, hedef sistemdeki uyumluluk rozetlerini ve profil konumlarının nereye gideceğini (ya da neden kalacağını) gösterir.</dd><dt>Nerede</dt><dd>src/apps.ts (mountApps, selectedApps, previewInput, applyPreview)</dd><dt>Kimle konuşur</dt><dd>scanInstalledApps ve analyzeDirectory çağırır; step1.ts seçimi okur.</dd><dt>Neden var</dt><dd>Olmazsa uygulama seçimi ve uyumluluk görünmez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Sekme yerine step1&#x27;in içinde bir bileşen; rozetler preview_migration yanıtından.</dd><dt>Reddedilen alternatif</dt><dd>Rozetleri arayüzde hesaplamak: kural tablosu iki yerde yaşardı.</dd><dt>Maliyet</dt><dd>Seçim durumu modül düzeyinde (tek örnek).</dd><dt>İlgili kavram</dt><dd>Tek doğruluk kaynağı (single source of truth).</dd></dl></details></article>
+<article class="card chg" id="card-UI_STOR"><header><h3>storage.ts (klasör ağacı)</h3><span class="tag">P3 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Klasör ağacını gösterir, seçtirir ve seçilmeyen büyük klasörleri uyarır.</dd><dt>Nerede</dt><dd>src/storage.ts (mountStorage, selectedPaths, unselectedRisks)</dd><dt>Kimle konuşur</dt><dd>analyzeDirectory, listDrives, getRiskThresholds çağırır; step1 ve step3 risk listesini kullanır.</dd><dt>Neden var</dt><dd>Olmazsa kullanıcı büyük bir klasörü fark etmeden bırakabilir (CLAUDE.md kural 4).</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Mantık aynı (tembel yükleme), görünüm yeni; elle yazılan klasör artık otomatik seçilir.</dd><dt>Reddedilen alternatif</dt><dd>Yeniden yazmak yerine mantığı korumak: risk hesabı testsiz ve değerliydi.</dd><dt>Maliyet</dt><dd>Arayüz birim testi yok (test çalıştırıcı kurulu değil).</dd><dt>İlgili kavram</dt><dd>Tembel yükleme, güvenli varsayılan.</dd></dl></details></article>
+<article class="card rem" id="card-UI_BACK"><header><h3>backup.ts (kaldırıldı)</h3><span class="tag">P3, kaldırıldı S6</span><span class="st">kaldırıldı (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Eski Yedek sekmesi. İşi step3.ts devraldı.</dd><dt>Nerede</dt><dd>src/backup.ts (silindi)</dd><dt>Kimle konuşur</dt><dd>Yok.</dd><dt>Neden var</dt><dd>Mantığı step3.ts içinde sürüyor.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Bir sonraki adımda haritadan çıkarılır.</dd><dt>Reddedilen alternatif</dt><dd>Sekmeleri tutmak: iki arayüz yolu olurdu.</dd><dt>Maliyet</dt><dd>Eski sekme görünümü kayboldu.</dd><dt>İlgili kavram</dt><dd>Yeniden düzenleme (refactoring).</dd></dl></details></article>
+<article class="card rem" id="card-UI_REST"><header><h3>restore.ts (kaldırıldı)</h3><span class="tag">P4, kaldırıldı S6</span><span class="st">kaldırıldı (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Eski Geri Yükleme sekmesi. İşi step4.ts devraldı.</dd><dt>Nerede</dt><dd>src/restore.ts (silindi)</dd><dt>Kimle konuşur</dt><dd>Yok.</dd><dt>Neden var</dt><dd>Arka uçtaki verify_restore ve start_restore komutları durur ama arayüz çağırmaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Bir sonraki adımda haritadan çıkarılır.</dd><dt>Reddedilen alternatif</dt><dd>Her iki yolu da tutmak.</dd><dt>Maliyet</dt><dd>Arayüzde artık üzerine yazma onayı yok (headless ile aynı: mevcut dosyalar korunur).</dd><dt>İlgili kavram</dt><dd>Yeniden düzenleme.</dd></dl></details></article>
+<article class="card chg" id="card-UI_SHARED"><header><h3>ipc.ts · dom.ts · types.ts</h3><span class="tag">P1 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Arayüzün Rust ile konuştuğu tek kapı, güvenli DOM yardımcıları ve Rust tiplerinin aynası. S6&#x27;da yeni komutlar, telemetri tipleri ve önizleme anahtarı eklendi.</dd><dt>Nerede</dt><dd>src/ipc.ts, src/dom.ts, src/types.ts</dd><dt>Kimle konuşur</dt><dd>Adımlar çağırır; Tauri invoke ile commands.rs&#x27;e, önizlemede mock.ts&#x27;e gider.</dd><dt>Neden var</dt><dd>Olmazsa her adım IPC&#x27;yi kendi başına yapar, tipler dağılır.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Tipli sarmalayıcılar; önizleme yalnız derleme bayrağı (VITE_PREVIEW) ve ?mock ile açılır.</dd><dt>Reddedilen alternatif</dt><dd>Çalışma zamanında bayrak: mock normal pakete girerdi.</dd><dt>Maliyet</dt><dd>types.ts elle senkron; npm run build uyumsuzluğu yakalar.</dd><dt>İlgili kavram</dt><dd>Tip güvenliği, derleme zamanı öğe eleme (dead-code elimination).</dd></dl></details></article>
+<article class="card newc" id="card-UI_WIZ"><header><h3>wizard.ts (kabuk ve sol ray)</h3><span class="tag">S6</span><span class="st">yeni (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Dört adımı ve altta paket göstergesini (gauge) taşıyan sol rayı çizer; adımlar arasında geçişi yönetir.</dd><dt>Nerede</dt><dd>src/wizard.ts (mountWizard, Ctx, Step)</dd><dt>Kimle konuşur</dt><dd>step1..step4 sayfalarını ve gauge.ts&#x27;i bir araya getirir; adım tamamlandı işaretini tutar.</dd><dt>Neden var</dt><dd>Olmazsa dört ekran birbirine bağlanmaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Her adım bir fabrika fonksiyonu (createStepN); sayfalar bir kez kurulur ve gizlenir/gösterilir (durum korunur).</dd><dt>Reddedilen alternatif</dt><dd>Her geçişte yeniden çizim: seçimler ve süren işler kaybolurdu.</dd><dt>Maliyet</dt><dd>Adımlar bağımsız gezilebilir; sıra zorlanmaz (Devam düğmeleri yönlendirir).</dd><dt>İlgili kavram</dt><dd>Kompozisyon (composition), bileşen yaşam döngüsü.</dd></dl></details></article>
+<article class="card chg" id="card-ENTRY"><header><h3>main.rs · lib.rs (giriş noktası)</h3><span class="tag">P1 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>--auto-restore ile başlarsa Windows&#x27;ta pencereyi açar (--headless ile açmaz), Linux&#x27;ta pencere açmadan çalıştırır (--window ile açar). Başlatma bilgisini arayüze verir.</dd><dt>Nerede</dt><dd>src-tauri/src/lib.rs (run), main.rs</dd><dt>Kimle konuşur</dt><dd>cli::parse ve cli::wants_window; LaunchState ve RestoreControlsState&#x27;i kaydeder.</dd><dt>Neden var</dt><dd>Olmazsa program ne pencere açar ne de headless çalışır.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Tek giriş, erken dallanma; başlatma bayrakları Tauri durumunda saklanır.</dd><dt>Reddedilen alternatif</dt><dd>Ayrı GUI ve CLI ikilisi: iki dosya taşımak gerekirdi.</dd><dt>Maliyet</dt><dd>Linux ilk açılış betiği sözleşmesi değişmedi (headless kalır).</dd><dt>İlgili kavram</dt><dd>Giriş noktası dallanması, uygulama durumu (app state).</dd></dl></details></article>
+<article class="card chg" id="card-CMD"><header><h3>commands.rs (IPC komutları)</h3><span class="tag">P1 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Arayüzden gelen istekleri ilgili modüle iletir. S6&#x27;da önizleme, otomatik geri yükleme, öğe kontrolü, kurtarma betiği okuma ve derleme telemetrisi komutları eklendi.</dd><dt>Nerede</dt><dd>src-tauri/src/commands.rs (preview_*, start_auto_restore, control_item, read_rescue_script, BuildMeter)</dd><dt>Kimle konuşur</dt><dd>ipc.ts&#x27;den komut alır; backup, pipeline, preview ve cli modüllerini çağırır; build-telemetry ve restore-telemetry olaylarını yollar.</dd><dt>Neden var</dt><dd>Olmazsa arayüz yeni özelliklerin hiçbirini tetikleyemez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>İnce komut katmanı; uzun işler run_job ile tek seferde bir tane; kurtarma betiği okuyucusu yalnız boot_guard\fix_fstab_uuid.sh&#x27;ı okur.</dd><dt>Reddedilen alternatif</dt><dd>Genel dosya okuma komutu: güvenlik açığı olurdu.</dd><dt>Maliyet</dt><dd>Aynı anda tek iş (JobState).</dd><dt>İlgili kavram</dt><dd>En az ayrıcalık, iptal bayrağı (cancellation).</dd></dl></details></article>
+<article class="card chg" id="card-MODELS"><header><h3>models.rs (IPC veri tipleri)</h3><span class="tag">P1 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Arayüz ile Rust arasındaki veri şekilleri. S6&#x27;da UnattendRequest, BackupPlan pre-flight alanları ve BackupProgress doğrulama alanları eklendi.</dd><dt>Nerede</dt><dd>src-tauri/src/models.rs</dd><dt>Kimle konuşur</dt><dd>commands.rs ve backup.rs kullanır; types.ts aynasıdır.</dd><dt>Neden var</dt><dd>Olmazsa taraflar veriyi okuyamaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>serde; yeni alanlar #[serde(default)] ile geriye uyumlu.</dd><dt>Reddedilen alternatif</dt><dd>Elle JSON.</dd><dt>Maliyet</dt><dd>Alan sayısı arttı; types.ts elle senkron.</dd><dt>İlgili kavram</dt><dd>Serileştirme, geriye dönük uyumluluk.</dd></dl></details></article>
+<article class="card chg" id="card-CLI"><header><h3>cli.rs (komut satırı)</h3><span class="tag">S5 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>--auto-restore bayraklarını okur; S6&#x27;da --headless ve --window eklendi, çözümleme ve gerçek bağlayıcı kurulumu (resolve, with_real_deps) hem komut satırından hem arayüzden kullanılır.</dd><dt>Nerede</dt><dd>src-tauri/src/cli.rs (parse, wants_window, resolve, with_real_deps, run)</dd><dt>Kimle konuşur</dt><dd>lib.rs ve commands.rs çağırır; pipeline.rs ve host.rs&#x27;i bağlar.</dd><dt>Neden var</dt><dd>Olmazsa otomatik geri yükleme başlatılamaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Elle ayrıştırma; --headless ve --window birlikte verilemez.</dd><dt>Reddedilen alternatif</dt><dd>clap crate&#x27;i: onay gerekirdi.</dd><dt>Maliyet</dt><dd>Daha çok test ister (yapıldı).</dd><dt>İlgili kavram</dt><dd>Komut satırı arayüzü, çıkış kodları.</dd></dl></details></article>
+<article class="card chg" id="card-SCAN"><header><h3>scanner/ (kurulu uygulama tarama)</h3><span class="tag">P2 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Kurulu programları ve ayar klasörlerini bulur. S6&#x27;da bazı uygulamalar için kayıt defteri anahtarları da tanımlandı.</dd><dt>Nerede</dt><dd>src-tauri/src/scanner/registry.rs, appdata_map.rs (registry_keys)</dd><dt>Kimle konuşur</dt><dd>backup.rs kural sözlüğünü kullanır; Registry&#x27;yi okur.</dd><dt>Neden var</dt><dd>Olmazsa uygulamalar ve yolları bilinemez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Kural sözlüğü; anahtar tablosu ayrı (AppRule yapısı değişmedi).</dd><dt>Reddedilen alternatif</dt><dd>Her AppRule&#x27;a alan eklemek: 25 yer değişirdi.</dd><dt>Maliyet</dt><dd>Yalnız 7-Zip ve VLC.</dd><dt>İlgili kavram</dt><dd>Kural tabanlı eşleme.</dd></dl></details></article>
+<article class="card same" id="card-ANALYZER"><header><h3>analyzer.rs (boyut ölçümü)</h3><span class="tag">P2 ~S1</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Klasörlerin boyutunu ve dosya sayısını hesaplar; büyük seçilmemiş klasör eşiklerini tutar.</dd><dt>Nerede</dt><dd>src-tauri/src/analyzer.rs (analyze_directory, measure, RISK_THRESHOLDS)</dd><dt>Kimle konuşur</dt><dd>storage.ts için ağaç verir; backup.rs plan boyutunu bundan alır.</dd><dt>Neden var</dt><dd>Olmazsa ne yer hesabı ne de risk uyarısı olur.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>walkdir; S1&#x27;de rayon ile paralel ölçüm.</dd><dt>Reddedilen alternatif</dt><dd>Tek iş parçacıklı yürüyüş: büyük disklerde yavaş.</dd><dt>Maliyet</dt><dd>Paralel okuma disk kuyruğunu yoğunlaştırabilir.</dd><dt>İlgili kavram</dt><dd>Paralellik (parallelism), dosya sistemi gezinmesi.</dd></dl></details></article>
+<article class="card same" id="card-STORAGE"><header><h3>storage.rs (sürücüler)</h3><span class="tag">P3</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Sürücüleri, boş yeri, dosya sistemini ve kullanıcı klasörlerini bulur; takılan sürücüde donmayı önler.</dd><dt>Nerede</dt><dd>src-tauri/src/storage.rs (list_drives, run_bounded, check_writable)</dd><dt>Kimle konuşur</dt><dd>backup.rs hedef sürücü kontrolü için, arayüz sürücü listesi için çağırır.</dd><dt>Neden var</dt><dd>Olmazsa hedef sürücü seçilemez, takılı USB tüm uygulamayı dondurabilir.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>kernel32 çağrıları; her sürücü ayrı iş parçacığında zaman aşımıyla (run_bounded).</dd><dt>Reddedilen alternatif</dt><dd>Sürücü çağrılarını doğrudan beklemek: yanıtsız USB arayüzü dondurdu (ADL-0008).</dd><dt>Maliyet</dt><dd>Zaman aşımına uğrayan iş parçacığı terk edilir (iptal edilemez).</dd><dt>İlgili kavram</dt><dd>Zaman aşımı (timeout), engelleyici G/Ç (blocking I/O).</dd></dl></details></article>
+<article class="card chg" id="card-BACKUP"><header><h3>backup.rs (yedekleme)</h3><span class="tag">P3 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Seçimi planlar ve paketi kurar. S6&#x27;da dosya başına cevap dosyası seçimi, pre-flight alanları (önceki paket, tahmini boyut, FAT32 bölme), parça doğrulama ilerlemesi ve kayıt defteri yakalama eklendi.</dd><dt>Nerede</dt><dd>src-tauri/src/backup.rs (build_plan, export_from_request, verify_and_commit, stage_extras)</dd><dt>Kimle konuşur</dt><dd>scanner, analyzer, storage, compressor, recovery, boot_guard, unattend, registry ile çalışır.</dd><dt>Neden var</dt><dd>Olmazsa yedek paketi oluşmaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Aşamalı yazma + her parçayı yeniden okuyup blake3 ile doğrulama; ilerleme kanal (mpsc) ile iş parçacığından aktarılır.</dd><dt>Reddedilen alternatif</dt><dd>Doğrulamayı hiç raporlamamak: kullanıcı uzun süre donmuş sanırdı.</dd><dt>Maliyet</dt><dd>Doğrulama okuması OS önbelleğinden gelebilir.</dd><dt>İlgili kavram</dt><dd>Atomik commit, üretici-tüketici (producer-consumer).</dd></dl></details></article>
+<article class="card same" id="card-COMPRESSOR"><header><h3>compressor.rs (zstd blob)</h3><span class="tag">P3 ~S5</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Klasörleri tek sıkıştırılmış dosyaya (blob) paketler ve geri açar; FAT32 için 2 GiB parçalara böler.</dd><dt>Nerede</dt><dd>src-tauri/src/compressor.rs (write_blob, extract_blob, extract_blob_filtered, read_entry, PartsReader)</dd><dt>Kimle konuşur</dt><dd>backup.rs yazar; restore.rs ve pipeline.rs okur; S5&#x27;te giriş filtresi ve tek dosya okuma eklendi.</dd><dt>Neden var</dt><dd>Olmazsa yedek ham dosyalar olur: büyük ve yavaş.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>zstd tek akış + kendi arşiv biçimi (PFAB); parçalar akışın bayt dilimleridir.</dd><dt>Reddedilen alternatif</dt><dd>Arşiv içinde bölmek: bütünlük sağlaması karmaşıklaşır; FAT32&#x27;yi biçimlendirmek: kabul edilmedi.</dd><dt>Maliyet</dt><dd>Akış geri sarılamaz: filtrelenen veri yine okunur.</dd><dt>İlgili kavram</dt><dd>Akış sıkıştırma (stream compression), dosya sistemi sınırları.</dd></dl></details></article>
+<article class="card same" id="card-MANIFEST"><header><h3>manifest.rs (yedek içeriği şeması)</h3><span class="tag">P3 ~S5</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Yedekte neyin nerede olduğunu anlatan manifest dosyasını tanımlar ve güvenle yazar.</dd><dt>Nerede</dt><dd>src-tauri/src/manifest.rs (BackupManifest, write, sürümler 1.0/1.1/2.0)</dd><dt>Kimle konuşur</dt><dd>backup.rs yazar; restore.rs ve pipeline.rs okur.</dd><dt>Neden var</dt><dd>Olmazsa geri yükleme neyi nereye koyacağını bilemez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>JSON + sürüm numarası; 2.0&#x27;da blake3, target_os, registry, vscode_extensions.</dd><dt>Reddedilen alternatif</dt><dd>İkili biçim: elle incelenemez.</dd><dt>Maliyet</dt><dd>Eski ajan yeni sürümü reddeder (bilinçli).</dd><dt>İlgili kavram</dt><dd>Şema sürümleme (schema versioning), geçici dosya + yeniden adlandırma.</dd></dl></details></article>
+<article class="card chg" id="card-BUNDLE"><header><h3>recovery/bundle.rs (paket düzeni)</h3><span class="tag">S1 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Paket düzenini ve atomik taşımayı yönetir; S6&#x27;da verify_bundle_with_progress eklendi.</dd><dt>Nerede</dt><dd>src-tauri/src/recovery/bundle.rs</dd><dt>Kimle konuşur</dt><dd>backup.rs kullanır.</dd><dt>Neden var</dt><dd>Olmazsa yarım paket tam görünebilir.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Yeniden adlandırma ile commit.</dd><dt>Reddedilen alternatif</dt><dd>Dosya dosya taşıma.</dd><dt>Maliyet</dt><dd>Aynı sürücüde olmalı.</dd><dt>İlgili kavram</dt><dd>Atomik işlem.</dd></dl></details></article>
+<article class="card chg" id="card-INTEGRITY"><header><h3>recovery/integrity.rs (blake3)</h3><span class="tag">S1 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Dosyaların parmak izini kontrol eder. S6&#x27;da her dosya bitince haber veren sürüm eklendi (verify_files_with_progress).</dd><dt>Nerede</dt><dd>src-tauri/src/recovery/integrity.rs</dd><dt>Kimle konuşur</dt><dd>bundle.rs, backup.rs, pipeline.rs kullanır.</dd><dt>Neden var</dt><dd>Olmazsa doğrulama ilerlemesi gösterilemez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>rayon paralel; geri çağrı iş parçacıklarında çalışır (Sync).</dd><dt>Reddedilen alternatif</dt><dd>Tek iş parçacıklı doğrulama.</dd><dt>Maliyet</dt><dd>Geri çağrı iş parçacığı güvenli olmalı.</dd><dt>İlgili kavram</dt><dd>Paralellik, eşzamanlılık.</dd></dl></details></article>
+<article class="card same" id="card-RESTORE"><header><h3>restore.rs (GUI geri yükleme)</h3><span class="tag">P4 ~S5</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Yedekleri bulur, doğrular ve arayüzden geri yükler; winget kurulumunu Installer arkasında yapar.</dd><dt>Nerede</dt><dd>src-tauri/src/restore.rs (detect_backups, plan_restore, run_restore, trait Installer, Winget)</dd><dt>Kimle konuşur</dt><dd>commands.rs çağırır; pipeline.rs onun Installer arayüzünü ve yol yardımcılarını yeniden kullanır; winget&#x27;i çalıştırır.</dd><dt>Neden var</dt><dd>Olmazsa arayüzden geri yükleme ve ortak kurulum arayüzü olmaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Önce doğrula, sonra yaz; trait ile sahte kurucu testte kullanılır.</dd><dt>Reddedilen alternatif</dt><dd>Doğrudan winget çağırmak: test edilemez.</dd><dt>Maliyet</dt><dd>S5: install_batch ve max_batch eklendi; GUI ve headless yol iki ayrı akış.</dd><dt>İlgili kavram</dt><dd>Soyutlama (abstraction), bağımlılık tersine çevirme (dependency inversion).</dd></dl></details></article>
+<article class="card chg" id="card-PIPELINE"><header><h3>pipeline.rs (çift hatlı geri yükleme)</h3><span class="tag">S5 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Doğrula, çevrimdışı işleri yap, ağ gelince kur. S6&#x27;da öğe başına Atla ve Şimdi dene (Controls), baştan duyurulan öğe listesi ve UUID kurtarma bilgisi eklendi.</dd><dt>Nerede</dt><dd>src-tauri/src/pipeline.rs (Controls, RescueInfo, settle, track_b)</dd><dt>Kimle konuşur</dt><dd>cli.rs ve commands.rs çağırır; manifest, recovery, compressor, migrate, registry, boot_guard ve host ile çalışır.</dd><dt>Neden var</dt><dd>Olmazsa formattan sonra geri yükleme olmaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Atla yeniden denemeyi bitirir ve hata sayılmaz; Şimdi dene beklemeyi atlar ve bir deneme daha verir.</dd><dt>Reddedilen alternatif</dt><dd>Atlanan öğeyi hata saymak: kullanıcının seçimi başarısızlık gibi görünürdü.</dd><dt>Maliyet</dt><dd>Biten öğe sonradan yeniden denenemez.</dd><dt>İlgili kavram</dt><dd>Paylaşılan durum (Mutex), kullanıcı denetimi, telemetri.</dd></dl></details></article>
+<article class="card chg" id="card-REGISTRY"><header><h3>registry.rs (kayıt defteri)</h3><span class="tag">S5 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Kayıt defteri değerlerini güvenle geri yazar. S6&#x27;da yedek sırasında uygulama anahtarlarını da okur (reg export) ve .reg metnini ayrıştırır.</dd><dt>Nerede</dt><dd>src-tauri/src/registry.rs (parse_reg_file, capture, RegExeReader, RegistryReader)</dd><dt>Kimle konuşur</dt><dd>backup.rs yakalar, pipeline.rs geri yazar; Windows Registry ile reg.exe üzerinden konuşur.</dd><dt>Neden var</dt><dd>Olmazsa geri yüklenecek kayıt değeri hiç üretilmezdi.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Yalnız HKCU\Software; aynı normalize_key ve validate_value süzgeci hem yakalamada hem geri yüklemede.</dd><dt>Reddedilen alternatif</dt><dd>winreg API&#x27;si; reg query çıktısı (kod sayfası bozulur).</dd><dt>Maliyet</dt><dd>Şimdilik yalnız 7-Zip ve VLC kuralları var.</dd><dt>İlgili kavram</dt><dd>İzin listesi, UTF-16 metin çözümleme.</dd></dl></details></article>
+<article class="card same" id="card-HOST"><header><h3>host.rs (gerçek makine bağlayıcıları)</h3><span class="tag">S5</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Gerçek saat, ağ yoklaması, Linux paket yöneticisi, VS Code komutu ve dosya sahipliği (chown) kodlarını içerir.</dd><dt>Nerede</dt><dd>src-tauri/src/host.rs (SystemClock, TcpProbe, LinuxInstaller, CodeCli, UnixFs)</dd><dt>Kimle konuşur</dt><dd>cli.rs bağlar; pipeline.rs trait&#x27;ler üzerinden kullanır.</dd><dt>Neden var</dt><dd>Olmazsa pipeline gerçek dünyada hiçbir şey yapamaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Komutlar argüman listesiyle; paket kimlikleri doğrulanır; testte hiç çalıştırılmaz.</dd><dt>Reddedilen alternatif</dt><dd>libc crate&#x27;i (onaysız); kabuk dizgisi.</dd><dt>Maliyet</dt><dd>Yalnızca derleme denetimi yapıldı; Linux kısmı VM&#x27;de denenmeli.</dd><dt>İlgili kavram</dt><dd>Ports and adapters, komut enjeksiyonu.</dd></dl></details></article>
+<article class="card same" id="card-BG_CORE"><header><h3>boot_guard: mod · uuid · parse</h3><span class="tag">S3</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>BootOps arayüzünü, boot verisi tiplerini ve UUID/çıktı ayrıştırıcılarını tanımlar. \EFI\Microsoft&#x27;a dokunmama kuralı buradadır.</dd><dt>Nerede</dt><dd>src-tauri/src/boot_guard/mod.rs, uuid.rs, parse.rs</dd><dt>Kimle konuşur</dt><dd>snapshot, recover ve windows.rs bunu kullanır.</dd><dt>Neden var</dt><dd>Olmazsa dual-boot koruması ortak sözleşmeden yoksun kalır.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Trait (BootOps) + saf ayrıştırma işlevleri.</dd><dt>Reddedilen alternatif</dt><dd>Her yerde doğrudan bcdedit çağırmak.</dd><dt>Maliyet</dt><dd>Gerçek uygulama yalnızca VM&#x27;de elle denenebilir.</dd><dt>İlgili kavram</dt><dd>Ports and adapters, UEFI, FAT UUID.</dd></dl></details></article>
+<article class="card same" id="card-BG_SNAP"><header><h3>boot_guard: snapshot · diff</h3><span class="tag">S3</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Formattan önce ESP&#x27;deki Linux önyükleyici dosyalarını ve UUID&#x27;yi kaydeder; sonra farkı hesaplar.</dd><dt>Nerede</dt><dd>src-tauri/src/boot_guard/snapshot.rs (take_snapshot, verify_backup), diff.rs</dd><dt>Kimle konuşur</dt><dd>backup.rs çağırır; recover.rs yedeği okur.</dd><dt>Neden var</dt><dd>Olmazsa format sonrası neyin kaybolduğu bilinemez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>ESP yalnızca okunur; dosyalar blake3 ile kaydedilir; Microsoft ve Boot klasörleri hariç.</dd><dt>Reddedilen alternatif</dt><dd>Tüm ESP&#x27;yi kopyalamak: Windows kendi dosyalarını yeniden kurar.</dd><dt>Maliyet</dt><dd>Yönetici hakkı ve UEFI gerekir.</dd><dt>İlgili kavram</dt><dd>Anlık görüntü (snapshot), fark (diff).</dd></dl></details></article>
+<article class="card same" id="card-BG_REC"><header><h3>boot_guard: recover · fstab</h3><span class="tag">S3</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Format sonrası kaybolan Linux önyükleyici dosyalarını ve girdilerini geri koyar; ESP UUID değiştiyse uyarır ve düzeltme betiği üretir.</dd><dt>Nerede</dt><dd>src-tauri/src/boot_guard/recover.rs (recover), fstab.rs</dd><dt>Kimle konuşur</dt><dd>pipeline.rs çağırır; BootOps üzerinden ESP&#x27;ye erişir.</dd><dt>Neden var</dt><dd>Olmazsa dual-boot makinede Linux açılmayabilir.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Önce doğrula, sonra ESP&#x27;yi bağla; yalnızca ekle, asla silme; fstab&#x27;da yalnızca ESP satırı.</dd><dt>Reddedilen alternatif</dt><dd>Boot sırasını değiştirmek.</dd><dt>Maliyet</dt><dd>Gerçek ESP&#x27;de denenmedi (güvenlik kuralı).</dd><dt>İlgili kavram</dt><dd>En az ayrıcalık, geri alınabilirlik.</dd></dl></details></article>
+<article class="card same" id="card-BG_WIN"><header><h3>boot_guard: windows.rs (gerçek BootOps)</h3><span class="tag">S3</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>BootOps&#x27;un gerçek Windows uygulaması: bölümleri okur, ESP&#x27;ye geçici harf verir, bcdedit ile girdi ekler.</dd><dt>Nerede</dt><dd>src-tauri/src/boot_guard/windows.rs (WindowsBootOps)</dd><dt>Kimle konuşur</dt><dd>pipeline.rs&#x27;in verdiği trait üzerinden recover.rs ve snapshot.rs çağırır; PowerShell, mountvol, bcdedit çalıştırır.</dd><dt>Neden var</dt><dd>Olmazsa gerçek makinede boot koruması çalışmaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>PowerShell + mountvol + bcdedit; yalnızca kendi verdiği harfi kaldırır.</dd><dt>Reddedilen alternatif</dt><dd>Doğrudan disk API&#x27;leri: yüksek risk.</dd><dt>Maliyet</dt><dd>Geliştirmede hiç çalıştırılmadı; VM&#x27;de denenmeli.</dd><dt>İlgili kavram</dt><dd>Sistem yönetimi komutları, UEFI girdileri.</dd></dl></details></article>
+<article class="card same" id="card-MIG_PKG"><header><h3>migrate/packages.rs (paket haritası)</h3><span class="tag">S4</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Windows (winget) ile Linux (apt, dnf, pacman, flatpak) paket adlarını eşler; eşi olmayanlar için alternatif önerir.</dd><dt>Nerede</dt><dd>src-tauri/src/migrate/packages.rs, packages_map.json (78 uygulama)</dd><dt>Kimle konuşur</dt><dd>pipeline.rs Windows-&gt;Linux dönüşümünde çağırır; pakete isteğe bağlı packages_map.json eklenebilir.</dd><dt>Neden var</dt><dd>Olmazsa Linux&#x27;ta hangi paketin kurulacağı bilinemez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Gömülü JSON harita; her kimlik komut satırına gireceği için yüklemede doğrulanır.</dd><dt>Reddedilen alternatif</dt><dd>Sunucudan sorgulamak: çevrimdışı çalışmaz.</dd><dt>Maliyet</dt><dd>Harita elle bakım ister; kapsam dışı uygulama manuel kalır.</dd><dt>İlgili kavram</dt><dd>Veri güdümlü tasarım (data-driven), girdi doğrulama.</dd></dl></details></article>
+<article class="card chg" id="card-MIG_PATH"><header><h3>migrate/paths.rs (yol kuralları)</h3><span class="tag">S4 ~S6</span><span class="st">değişti (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Windows yollarını Linux karşılığına çevirir. S6&#x27;da bir kural kökünün ÜST klasörü de eşlenir (Chrome User Data -&gt; ~/.config/google-chrome, yalnız Default/Bookmarks).</dd><dt>Nerede</dt><dd>src-tauri/src/migrate/paths.rs (translate_ancestor)</dd><dt>Kimle konuşur</dt><dd>pipeline.rs ve preview.rs çağırır.</dd><dt>Neden var</dt><dd>Olmazsa tarayıcı yer imleri hiç taşınmazdı.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Yaprak adlar iki sistemde aynıysa üst klasör eşlenir; Firefox&#x27;un üstü hâlâ atlanır.</dd><dt>Reddedilen alternatif</dt><dd>Tahmin yürütmek.</dd><dt>Maliyet</dt><dd>Kapsam yalnız Chromium ailesi.</dd><dt>İlgili kavram</dt><dd>İzin listesi, taşınabilirlik.</dd></dl></details></article>
+<article class="card same" id="card-MIG_EXT"><header><h3>migrate/extensions.rs (VS Code eklentileri)</h3><span class="tag">S4</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>VS Code eklentilerini klasör olarak değil kimlik listesi olarak taşır ve kurulum komutunu güvenle hazırlar.</dd><dt>Nerede</dt><dd>src-tauri/src/migrate/extensions.rs (valid_extension_id, parse_extensions_json, install_args)</dd><dt>Kimle konuşur</dt><dd>backup.rs listeyi okur; pipeline.rs ve host.rs yeniden kurar.</dd><dt>Neden var</dt><dd>Olmazsa eklentiler ya hiç gelmez ya da yerel kodlu klasörler kopyalanır.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Yalnızca publisher.name biçimi; komut argüman listesi.</dd><dt>Reddedilen alternatif</dt><dd>Eklenti klasörünü kopyalamak (işletim sistemine özgü yerel kod).</dd><dt>Maliyet</dt><dd>Marketplace&#x27;e ağ gerekir.</dd><dt>İlgili kavram</dt><dd>Girdi doğrulama, taşınabilirlik.</dd></dl></details></article>
+<article class="card same" id="card-UN_WIN"><header><h3>unattend/autounattend.rs</h3><span class="tag">S2</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Windows kurulumu için autounattend.xml üretir; ilk girişte PRE&#x27;yi otomatik başlatır. Disk seçimine dokunmaz.</dd><dt>Nerede</dt><dd>src-tauri/src/unattend/autounattend.rs (generate, write_to_root)</dd><dt>Kimle konuşur</dt><dd>backup.rs pakete ve sürücü köküne yazar.</dd><dt>Neden var</dt><dd>Olmazsa kurulum sonrası geri yükleme elle başlatılmalı.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>XML şablonu; DiskConfiguration yok (testle zorunlu).</dd><dt>Reddedilen alternatif</dt><dd>Tam otomatik kurulum: dual-boot Linux bölümünü silebilir.</dd><dt>Maliyet</dt><dd>Kurulumda kullanıcı bir kez disk seçer.</dd><dt>İlgili kavram</dt><dd>Güvenli varsayılan, geri alınamaz işlemde insan onayı.</dd></dl></details></article>
+<article class="card same" id="card-UN_LIN"><header><h3>unattend/linux_export.rs</h3><span class="tag">S4</span><span class="st">dokunulmadı</span></header><dl class="a"><dt>Ne yapar</dt><dd>Ubuntu için autoinstall.yaml, Fedora için ks.cfg ve ilk açılışta PRE&#x27;yi çalıştıran betiği üretir.</dd><dt>Nerede</dt><dd>src-tauri/src/unattend/linux_export.rs (autoinstall_yaml, kickstart, first_boot_script)</dd><dt>Kimle konuşur</dt><dd>backup.rs yazar; betik cli.rs&#x27;in --auto-restore arayüzünü çağırır (testle eşleşir).</dd><dt>Neden var</dt><dd>Olmazsa Linux kurulumundan sonra geri yükleme tetiklenmez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Depolama yönergesi yok; Ubuntu&#x27;da storage etkileşimli, Fedora&#x27;da autopart yok.</dd><dt>Reddedilen alternatif</dt><dd>Otomatik disk bölümleme.</dd><dt>Maliyet</dt><dd>Linux ikilisi Faz B&#x27;ye kadar yok.</dd><dt>İlgili kavram</dt><dd>cloud-init, Kickstart, systemd servis.</dd></dl></details></article>
+<article class="card ext" id="card-X_DRIVE"><header><h3>USB / yedek sürücüsü</h3><span class="tag">dış</span><span class="st">dış sistem</span></header><dl class="a"><dt>Ne yapar</dt><dd>Yedeğin durduğu sürücü. Format sonrası da dokunulmadan kalır.</dd><dt>Nerede</dt><dd>Örnek: X:\PRE_RECOVERY\</dd><dt>Kimle konuşur</dt><dd>backup.rs yazar; restore ve pipeline okur.</dd><dt>Neden var</dt><dd>Yedek formattan etkilenmeyen yerde durmalı.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>FAT32/exFAT/NTFS desteklenir; FAT32 için 2 GiB parça.</dd><dt>Reddedilen alternatif</dt><dd>-</dd><dt>Maliyet</dt><dd>Kötü USB belleği veri bozabilir (blake3 bunun için).</dd><dt>İlgili kavram</dt><dd>Dosya sistemi sınırları.</dd></dl></details></article>
+<article class="card ext" id="card-X_WINREG"><header><h3>Windows Registry</h3><span class="tag">dış</span><span class="st">dış sistem</span></header><dl class="a"><dt>Ne yapar</dt><dd>Windows&#x27;un ayar veritabanı.</dd><dt>Nerede</dt><dd>HKCU / HKLM</dd><dt>Kimle konuşur</dt><dd>scanner okur, registry.rs kullanıcı bölümüne yazar.</dd><dt>Neden var</dt><dd>Uygulamaları ve ayarları burada saklar.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>reg.exe ile yazılır.</dd><dt>Reddedilen alternatif</dt><dd>-</dd><dt>Maliyet</dt><dd>Yanlış yazım sistemi bozabilir: bu yüzden dar izin listesi.</dd><dt>İlgili kavram</dt><dd>Kayıt defteri (registry).</dd></dl></details></article>
+<article class="card ext" id="card-X_ESP"><header><h3>EFI System Partition</h3><span class="tag">dış</span><span class="st">dış sistem</span></header><dl class="a"><dt>Ne yapar</dt><dd>UEFI bilgisayarın önyükleyici dosyalarının durduğu küçük bölüm.</dd><dt>Nerede</dt><dd>\EFI\ubuntu, \EFI\Microsoft ...</dd><dt>Kimle konuşur</dt><dd>WindowsBootOps ile boot_guard okur/yazar.</dd><dt>Neden var</dt><dd>Burası bozulursa işletim sistemi açılmaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>FAT32; birim seri numarası UUID olarak kullanılır.</dd><dt>Reddedilen alternatif</dt><dd>-</dd><dt>Maliyet</dt><dd>Yanlış yazım açılış sorununa yol açar: Microsoft klasörü asla yazılmaz.</dd><dt>İlgili kavram</dt><dd>UEFI, ESP.</dd></dl></details></article>
+<article class="card ext" id="card-X_WINGET"><header><h3>winget</h3><span class="tag">dış</span><span class="st">dış sistem</span></header><dl class="a"><dt>Ne yapar</dt><dd>Windows&#x27;un komut satırı paket yöneticisi.</dd><dt>Nerede</dt><dd>winget.exe</dd><dt>Kimle konuşur</dt><dd>restore.rs çalıştırır; host.rs aynı sarmalayıcıyı kullanır.</dd><dt>Neden var</dt><dd>Uygulamaları sessizce yeniden kurar.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>--exact --source winget --silent bayrakları.</dd><dt>Reddedilen alternatif</dt><dd>-</dd><dt>Maliyet</dt><dd>Kurucular bazen UAC ister veya uygulamayı açar.</dd><dt>İlgili kavram</dt><dd>Paket yöneticisi (package manager).</dd></dl></details></article>
+<article class="card ext" id="card-X_LINPM"><header><h3>apt · dnf · pacman · flatpak</h3><span class="tag">dış</span><span class="st">dış sistem</span></header><dl class="a"><dt>Ne yapar</dt><dd>Linux paket yöneticileri.</dd><dt>Nerede</dt><dd>Sistemde yüklü komutlar</dd><dt>Kimle konuşur</dt><dd>host.rs LinuxInstaller ile çalıştırır.</dd><dt>Neden var</dt><dd>Linux&#x27;ta uygulamaları kurar.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Toplu komut; başarısız olan tek tek yeniden denenir.</dd><dt>Reddedilen alternatif</dt><dd>-</dd><dt>Maliyet</dt><dd>Faz B&#x27;de VM&#x27;de denenmedi.</dd><dt>İlgili kavram</dt><dd>Paket yöneticisi, hata izolasyonu.</dd></dl></details></article>
+<article class="card ext" id="card-X_CODE"><header><h3>VS Code CLI</h3><span class="tag">dış</span><span class="st">dış sistem</span></header><dl class="a"><dt>Ne yapar</dt><dd>code komutu; eklenti kurar.</dd><dt>Nerede</dt><dd>code --install-extension</dd><dt>Kimle konuşur</dt><dd>host.rs CodeCli çalıştırır.</dd><dt>Neden var</dt><dd>Eklentileri kimlikle yeniden kurar.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Windows&#x27;ta cmd /C ile (code bir .cmd dosyasıdır).</dd><dt>Reddedilen alternatif</dt><dd>-</dd><dt>Maliyet</dt><dd>VS Code kurulu değilse eklentiler atlanır.</dd><dt>İlgili kavram</dt><dd>Komut satırı arayüzü.</dd></dl></details></article>
+<article class="card ext" id="card-X_NET"><header><h3>İnternet</h3><span class="tag">dış</span><span class="st">dış sistem</span></header><dl class="a"><dt>Ne yapar</dt><dd>Paket ve eklenti indirmek için gereken bağlantı.</dd><dt>Nerede</dt><dd>1.1.1.1, 8.8.8.8, 9.9.9.9 port 443 (yalnızca bağlanma)</dd><dt>Kimle konuşur</dt><dd>host.rs TcpProbe yoklar; pipeline.rs 3 saniyede bir kontrol eder.</dd><dt>Neden var</dt><dd>Yoksa kurulumlar beklemede kalır, geri yükleme başarısız olmaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>TCP bağlantı denemesi, veri gönderilmez.</dd><dt>Reddedilen alternatif</dt><dd>-</dd><dt>Maliyet</dt><dd>Kısıtlı ağlarda bu adresler kapalı olabilir.</dd><dt>İlgili kavram</dt><dd>Ağ yoklaması (connectivity probe).</dd></dl></details></article>
+<article class="card newc" id="card-UI_STEP1"><header><h3>step1.ts (Tara ve seç)</h3><span class="tag">S6</span><span class="st">yeni (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Hedef sistemi (Windows, Ubuntu, Fedora, Arch), uygulamaları ve klasörleri seçtirir; her uygulamanın hedefte karşılığı olup olmadığını rozetle gösterir.</dd><dt>Nerede</dt><dd>src/step1.ts (createStep1)</dd><dt>Kimle konuşur</dt><dd>apps.ts ve storage.ts&#x27;i içine alır; previewMigration ile uyumluluğu sorar.</dd><dt>Neden var</dt><dd>Olmazsa kullanıcı neyin yeni sistemde çalışacağını göremez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Hedef değişince uyumluluk yeniden sorulur (debounce); sonuç rozet olarak uygulama satırında.</dd><dt>Reddedilen alternatif</dt><dd>Ayrı bir &#x27;uyumluluk&#x27; sekmesi: seçim ve sonuç birbirinden kopar.</dd><dt>Maliyet</dt><dd>Yedek kaynak-OS verisidir; hedef seçimi önizleme ve cevap dosyası seçimi içindir.</dd><dt>İlgili kavram</dt><dd>Debounce, ön izleme (preview), veri güdümlü arayüz.</dd></dl></details></article>
+<article class="card newc" id="card-UI_STEP2"><header><h3>step2.ts (Güvenlik kontrolü)</h3><span class="tag">S6</span><span class="st">yeni (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Dual-boot koruması için EFI bölümünü listeler (/EFI/Microsoft&#x27;a dokunulmadığını söyler) ve kurulum cevap dosyalarını seçtirir; disk seçiminin elle kalıp kalmadığını canlı denetler.</dd><dt>Nerede</dt><dd>src/step2.ts (createStep2)</dd><dt>Kimle konuşur</dt><dd>previewBootGuard ve previewUnattend çağırır; seçimleri state.ts&#x27;e yazar.</dd><dt>Neden var</dt><dd>Olmazsa kullanıcı Linux önyüklemesinin ve disklerin risk altında olduğunu bilemez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>&#x27;Bilgisayarı kontrol et&#x27; düğmesiyle isteğe bağlı okuma; rozet üretilen metin taranarak hesaplanır, sabit etiket değildir.</dd><dt>Reddedilen alternatif</dt><dd>Sayfa açılınca otomatik ESP bağlamak: yönetici hakkı ister ve sürücü harfi geçici verir.</dd><dt>Maliyet</dt><dd>Yönetici hakkı olmadan EFI listesi gelmez; uyarı gösterilir, yedek yine çalışır.</dd><dt>İlgili kavram</dt><dd>Salt okunur önizleme, güvenli varsayılan.</dd></dl></details></article>
+<article class="card newc" id="card-UI_STEP3"><header><h3>step3.ts (Paketi oluştur)</h3><span class="tag">S6</span><span class="st">yeni (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>USB sürücüyü seçtirir, yer ve bölme durumunu özetler (pre-flight) ve paketi oluşturur; ilerlemeyi hız, kalan süre ve parça doğrulaması olarak gösterir.</dd><dt>Nerede</dt><dd>src/step3.ts (createStep3)</dd><dt>Kimle konuşur</dt><dd>planBackup, startBackup ve build-telemetry olayını kullanır; gauge.ts&#x27;i günceller.</dd><dt>Neden var</dt><dd>Olmazsa yedek arayüzden başlatılamaz.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Plan sürücü ya da seçim değişince yenilenir; derleme sırasında gauge ilerleme çubuğu olur (mavi sıkıştırma, yeşil doğrulama).</dd><dt>Reddedilen alternatif</dt><dd>Ayrı ilerleme ekranı: kullanıcı sürücü durumunu göremezdi.</dd><dt>Maliyet</dt><dd>Sıkıştırılmış boyut tahmindir (oran 0.6); kesin boyut derlemeden sonra bilinir.</dd><dt>İlgili kavram</dt><dd>Telemetri (telemetry), ilerleme çubuğu, ön uçuş kontrolü (pre-flight).</dd></dl></details></article>
+<article class="card newc" id="card-UI_STEP4"><header><h3>step4.ts (Geri yükle)</h3><span class="tag">S6</span><span class="st">yeni (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Yedeği seçtirir, dry run anahtarını sunar ve geri yüklemeyi iki panelde gösterir: A (çevrimdışı) ve B (çevrimiçi, her öğe için Atla ve Şimdi dene). UUID değişirse kurtarma betiğini gösterir.</dd><dt>Nerede</dt><dd>src/step4.ts (createStep4)</dd><dt>Kimle konuşur</dt><dd>startAutoRestore, controlItem, readRescueScript ve restore-telemetry olayını kullanır.</dd><dt>Neden var</dt><dd>Olmazsa format sonrası geri yükleme ekrandan izlenemez ve yönetilemez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Olaylardan satır durumu çıkarılır; duyurulan (planned) satırlar listeyi baştan gösterir; --auto-restore ile kendiliğinden başlar.</dd><dt>Reddedilen alternatif</dt><dd>Sonuç raporunu beklemek: Track B ağ için süresiz bekleyebilir, rapor gelmez.</dd><dt>Maliyet</dt><dd>Biten öğe arayüzden yeniden denenemez (yalnız bekleyen öğeler).</dd><dt>İlgili kavram</dt><dd>Olay güdümlü arayüz (event-driven UI), durum makinesi.</dd></dl></details></article>
+<article class="card newc" id="card-UI_GAUGE"><header><h3>gauge.ts · state.ts</h3><span class="tag">S6</span><span class="st">yeni (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Sol rayda USB üzerindeki paketi gösteren çubuk: sürücüde var olan, bu derleme ve boş yer; FAT32&#x27;de her 2 GiB&#x27;ta bir çentik. Derleme sırasında ilerleme çubuğuna dönüşür. state.ts adımlar arası seçimleri tutar.</dd><dt>Nerede</dt><dd>src/gauge.ts (createGauge), src/state.ts (state, notify, STEP)</dd><dt>Kimle konuşur</dt><dd>step3 plan ve telemetriyle besler; wizard.ts rayına yerleştirir.</dd><dt>Neden var</dt><dd>Olmazsa yedeğin sürücüye sığıp sığmadığı ve bölünme görünmez.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Saf çizim işlevi + paylaşılan durum nesnesi; çentikler PART_SIZE&#x27;ın katlarıdır.</dd><dt>Reddedilen alternatif</dt><dd>Küresel durum yönetimi kütüphanesi: bu boyutta gereksiz.</dd><dt>Maliyet</dt><dd>Durum değişimini elle bildirmek gerekir (notify).</dd><dt>İlgili kavram</dt><dd>Gözlemci deseni (observer), durum paylaşımı.</dd></dl></details></article>
+<article class="card newc" id="card-UI_MOCK"><header><h3>mock.ts (tarayıcı önizlemesi)</h3><span class="tag">S6</span><span class="st">yeni (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Gerçek arka uç olmadan ekranları örnek veriyle çalıştırır: sürücüler, uygulamalar, geri yükleme simülasyonu. Yalnızca npm run preview:mock ile açılır.</dd><dt>Nerede</dt><dd>src/mock.ts; npm run preview:mock</dd><dt>Kimle konuşur</dt><dd>ipc.ts önizleme modunda tüm çağrıları ona yönlendirir.</dd><dt>Neden var</dt><dd>Olmazsa ekranları gerçek makineye dokunmadan göremezdik.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Yalnız --mode preview derlemesinde pakete girer; senaryo bayrakları (scenario=uuid|damaged|offline).</dd><dt>Reddedilen alternatif</dt><dd>tauri dev ile bakmak: kural gereği yasak.</dd><dt>Maliyet</dt><dd>Örnek veri gerçeği yansıtmaz; arayüzü doğrular, arka ucu değil.</dd><dt>İlgili kavram</dt><dd>Test çifti (test double), mock.</dd></dl></details></article>
+<article class="card newc" id="card-PREVIEW"><header><h3>preview.rs (salt okunur önizlemeler)</h3><span class="tag">S6</span><span class="st">yeni (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Sihirbaz için üç soruyu yanıtlar: hedef sistem uygulamayı karşılıyor mu (rozetler ve profil yolları), EFI bölümünde hangi klasörler var, cevap dosyaları diski kullanıcıya bırakıyor mu.</dd><dt>Nerede</dt><dd>src-tauri/src/preview.rs (preview_migration, preview_boot_guard, preview_unattend)</dd><dt>Kimle konuşur</dt><dd>migrate/packages, migrate/paths, boot_guard (BootOps), unattend ve safety kullanır; commands.rs çağırır.</dd><dt>Neden var</dt><dd>Olmazsa arayüz bu bilgileri kendi tahmin ederdi.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Saf işlevler + BootOps trait&#x27;i; her biri mock ve tempfile ile test edilir.</dd><dt>Reddedilen alternatif</dt><dd>Arayüzde hesaplamak: kural tabloları çiftlenirdi.</dd><dt>Maliyet</dt><dd>EFI listesi için ESP geçici bağlanır (yönetici hakkı).</dd><dt>İlgili kavram</dt><dd>Salt okunur önizleme, tek doğruluk kaynağı.</dd></dl></details></article>
+<article class="card newc" id="card-UN_SAFE"><header><h3>unattend/safety.rs (cevap dosyası denetimi)</h3><span class="tag">S6</span><span class="st">yeni (S6)</span></header><dl class="a"><dt>Ne yapar</dt><dd>Üretilen cevap dosyalarını geri okuyup disk bölümlemeye dokunan komut var mı diye bakar (DiskConfiguration, storage:, autopart, ...).</dd><dt>Nerede</dt><dd>src-tauri/src/unattend/safety.rs (windows_problems, ubuntu_problems, fedora_problems)</dd><dt>Kimle konuşur</dt><dd>preview.rs çağırır; testler tüm üreticilerin çıktısını denetler.</dd><dt>Neden var</dt><dd>Olmazsa &#x27;bölümleme elle kalır&#x27; rozeti sabit bir iddia olurdu.</dd></dl><details open><summary>Teknik derinlik</summary><dl class="b"><dt>Teknoloji / desen</dt><dd>Metin taraması (yorumlar yok sayılır); rozet gerçek dosyadan hesaplanır.</dd><dt>Reddedilen alternatif</dt><dd>Sabit rozet: üretici değişirse yalan söylerdi.</dd><dt>Maliyet</dt><dd>Metin taraması bir doğrulayıcı değildir; bilinen yönergeleri arar.</dd><dt>İlgili kavram</dt><dd>Savunma derinliği (defense in depth).</dd></dl></details></article>
+
+  <h2>Adım geçmişi (yeniden eskiye)</h2>
+  <ol class="hist"><li><b>S6</b> Sihirbaz arayüzü: dört adım, paket göstergesi, canlı telemetri, Atla/Şimdi dene, UUID kurtarma uyarısı; Windows&#x27;ta --auto-restore pencere açar. Salt okunur önizlemeler, kayıt defteri yakalama, Chrome üst klasör eşlemesi, tarayıcı önizlemesi (mock). 250 test.<br><small>Dokunulan: UI_WIZ, UI_STEP1-4, UI_GAUGE, UI_MOCK, PREVIEW, UN_SAFE, ENTRY, CMD, MODELS, CLI, PIPELINE, BACKUP, REGISTRY, INTEGRITY, BUNDLE, MIG_PATH, SCAN, UI_APPS, UI_STOR, UI_SHARED; kaldırıldı: UI_BACK, UI_REST</small></li>
+<li><b>S5</b> Headless geri yükleme: CLI, blake3 kapısı, çift hatlı pipeline, registry, host bağlayıcıları; yedeğe boot snapshot ve cevap dosyaları bağlandı. 225 test.<br><small>Dokunulan: CLI, PIPELINE, REGISTRY, HOST, ENTRY, BACKUP, COMPRESSOR, MANIFEST, MODELS, INTEGRITY, RESTORE, UI_SHARED</small></li>
+<li><b>S4</b> Çapraz OS taşıma: paket haritası, yol kuralları, VS Code eklenti listesi; Linux autoinstall.yaml ve ks.cfg.<br><small>Dokunulan: MIG_PKG, MIG_PATH, MIG_EXT, UN_LIN</small></li>
+<li><b>S3</b> boot_guard: dual-boot EFI/GRUB koruması (snapshot, recover, fstab düzeltmesi, Windows BootOps).<br><small>Dokunulan: BG_CORE, BG_SNAP, BG_REC, BG_WIN</small></li>
+<li><b>S2</b> autounattend.xml üretimi (disk ayarı yok).<br><small>Dokunulan: UN_WIN</small></li>
+<li><b>S1</b> PRE_RECOVERY paketi: blake3, aşamalı yazma, atomik commit, manifest 2.0, paralel ölçüm.<br><small>Dokunulan: BUNDLE, INTEGRITY, MANIFEST, BACKUP, ANALYZER</small></li>
+<li><b>P4+</b> Commit 8e68af2: FAT32 için bölünmüş blob, USB donma düzeltmesi, depolama ve arayüz güncellemeleri.<br><small>Dokunulan: COMPRESSOR, STORAGE, UI_*</small></li>
+<li><b>P4</b> Geri yükleme motoru, sessiz winget, bağımsız çalıştırma (commit 1c41981).<br><small>Dokunulan: RESTORE, UI_REST</small></li>
+<li><b>P3</b> Seçim arayüzü, risk rozetleri, zstd blob motoru (commit 27edd44).<br><small>Dokunulan: UI_APPS, UI_STOR, UI_BACK, COMPRESSOR, MANIFEST, BACKUP, STORAGE</small></li>
+<li><b>P1-P2</b> Tauri iskeleti ve tarama motoru (commit 285f0d0).<br><small>Dokunulan: UI_MAIN, CMD, MODELS, SCAN, ANALYZER</small></li></ol>
+
+  <h2>Sözlük</h2>
+  <dl class="gloss"><dt>Atomik commit (atomic commit)</dt><dd>Bir işlem ya tamamen olur ya hiç olmaz; yarım kalan durum görünmez.</dd>
+<dt>Aşamalı yazma (staging)</dt><dd>Önce geçici klasörde hazırlayıp doğrulamak, sonra yerine taşımak.</dd>
+<dt>blake3</dt><dd>Dosyadan kısa bir parmak izi çıkaran hızlı karma (hash) algoritması; bir bayt değişse izi değişir.</dd>
+<dt>Bağımlılık enjeksiyonu (dependency injection)</dt><dd>Bir parçanın ihtiyaç duyduğu dış şeyleri (ağ, disk) dışarıdan vermek; testte sahtesi takılır.</dd>
+<dt>Trait</dt><dd>Rust&#x27;ta &#x27;şunları yapabilen herhangi bir şey&#x27; sözleşmesi; gerçek ve sahte uygulama aynı sözleşmeyi taşır.</dd>
+<dt>Ports and adapters</dt><dd>Çekirdek mantığı dış dünyadan arayüzlerle ayırma düzeni.</dd>
+<dt>Mock</dt><dd>Testte gerçek şeyin yerine geçen, hiçbir şeye dokunmayan sahte nesne.</dd>
+<dt>Fail-fast</dt><dd>İlk hatada hemen durmak, geri kalan işi boşuna yapmamak.</dd>
+<dt>Üstel geri çekilme (exponential backoff)</dt><dd>Başarısız denemeden sonra her seferinde daha uzun beklemek.</dd>
+<dt>Hata izolasyonu (fault isolation)</dt><dd>Bir parçanın hatasının diğerlerini düşürmesini engellemek.</dd>
+<dt>Ağ yoklaması (connectivity probe)</dt><dd>Bağlantı var mı diye küçük bir deneme yapmak.</dd>
+<dt>Kuru çalışma (dry run)</dt><dd>Her şeyi kontrol edip raporlamak ama hiçbir şeyi değiştirmemek.</dd>
+<dt>zstd</dt><dd>Hızlı açılan, iyi sıkıştıran sıkıştırma biçimi.</dd>
+<dt>Blob</dt><dd>Birçok dosyanın tek paket dosyasına konmuş hali.</dd>
+<dt>Manifest</dt><dd>Yedekte ne olduğunu ve nereye gideceğini anlatan içindekiler dosyası.</dd>
+<dt>ESP (EFI System Partition)</dt><dd>UEFI bilgisayarlarda önyükleyici dosyalarının durduğu küçük bölüm.</dd>
+<dt>UEFI</dt><dd>Modern bilgisayarların işletim sistemini başlatan donanım yazılımı.</dd>
+<dt>Dual-boot</dt><dd>Aynı bilgisayarda iki işletim sistemi (ör. Windows ve Linux) bulunması.</dd>
+<dt>fstab</dt><dd>Linux&#x27;ta hangi bölümün nereye bağlanacağını söyleyen dosya.</dd>
+<dt>HKCU</dt><dd>Kayıt defterinde yalnızca geçerli kullanıcıya ait bölüm.</dd>
+<dt>İzin listesi (allowlist)</dt><dd>Yalnızca açıkça izin verilenleri kabul etmek, gerisini reddetmek.</dd>
+<dt>Komut enjeksiyonu (command injection)</dt><dd>Girdinin komuta karışıp başka komut çalıştırması; kimlikleri doğrulayarak önlenir.</dd>
+<dt>DPAPI</dt><dd>Windows&#x27;un verileri kullanıcı anahtarıyla şifrelemesi; başka sistemde okunamaz.</dd>
+<dt>IPC</dt><dd>Arayüz ile arka uç arasındaki mesajlaşma.</dd>
+<dt>Ana iş parçacığı (main thread)</dt><dd>Arayüzü çizen iş kolu; bloklanırsa pencere donar.</dd>
+<dt>Zaman aşımı (timeout)</dt><dd>Bir şeyi sonsuza dek beklememek için konan süre sınırı.</dd>
+<dt>Paralellik (parallelism)</dt><dd>Birden çok işi aynı anda yürütmek.</dd>
+<dt>Tembel yükleme (lazy loading)</dt><dd>Veriyi ancak gerektiğinde yüklemek.</dd>
+<dt>Serileştirme (serialization)</dt><dd>Veriyi dosyaya/ağa yazılabilir metne çevirmek (ör. JSON).</dd>
+<dt>Geriye dönük uyumluluk</dt><dd>Yeni sürümün eski dosyaları hâlâ okuyabilmesi.</dd>
+<dt>FAT32</dt><dd>4 GiB üzeri dosya tutamayan eski dosya sistemi; bu yüzden blob 2 GiB parçalara bölünür.</dd>
+<dt>Cevap dosyası (answer file)</dt><dd>Kurulum sorularını önceden cevaplayan dosya (autounattend.xml, autoinstall.yaml, ks.cfg).</dd>
+<dt>winget / apt / dnf / pacman / flatpak</dt><dd>Windows ve Linux&#x27;ta paket (uygulama) kuran komutlar.</dd>
+<dt>Telemetri (TelemetryEvent)</dt><dd>Çalışma sırasında hız, sıradaki öğe ve tahmini süre gibi ilerleme bilgisi.</dd>
+<dt>Sandbox</dt><dd>Gerçek konumlar yerine bir deneme klasörüne yazma kipi.</dd>
+<dt>Sihirbaz (wizard)</dt><dd>Kullanıcıyı sırayla adım adım ilerleten arayüz.</dd>
+<dt>Gauge</dt><dd>Sol rayda sürücü doluluğunu ve derleme ilerlemesini gösteren çubuk.</dd>
+<dt>Pre-flight</dt><dd>Bir işi başlatmadan önce her şeyin uygun olup olmadığını denetleyen özet.</dd>
+<dt>Mock</dt><dd>Gerçeğin yerine geçen örnek veri kaynağı; burada tarayıcı önizlemesi için.</dd>
+<dt>Olay güdümlü (event-driven)</dt><dd>Arka uç olay yollar, arayüz gelen olaya göre kendini günceller.</dd>
+<dt>Debounce</dt><dd>Peş peşe değişimlerde yalnızca sonuncudan sonra bir kez çalışma.</dd>
+<dt>Mutex</dt><dd>Aynı veriye aynı anda tek iş parçacığının dokunmasını sağlayan kilit.</dd>
+<dt>mpsc kanalı</dt><dd>Bir iş parçacığından diğerine mesaj taşıyan boru.</dd>
+<dt>.reg dosyası</dt><dd>reg export&#x27;un yazdığı, kayıt defteri değerlerini metin olarak tutan dosya.</dd></dl>
+
+  <h2>Kaynak</h2>
+  <details class="src"><summary>docs/map.mmd (diyagramın kaynağı)</summary><pre>%% PRE whole-project map. Source of truth for docs/map.html (rebuilt from the repo, backfill at Step 5).
+%% Tags: P1-P4 = original phases, S1-S6 = PRE_RECOVERY upgrade steps. &quot;~S6&quot; = changed in S6.
+%% Colors (current step = S6): green = new, yellow = changed, red = removed (kept one step), neutral = untouched, grey-blue box = external.
+flowchart TB
+  subgraph UI[&quot;Arayüz src/ (TypeScript)&quot;]
+    UI_MAIN[&quot;main.ts&lt;br/&gt;P1 ~S6&quot;]
+    UI_WIZ[&quot;wizard.ts · rail&lt;br/&gt;S6&quot;]
+    UI_STEP1[&quot;step1.ts&lt;br/&gt;S6&quot;]
+    UI_STEP2[&quot;step2.ts&lt;br/&gt;S6&quot;]
+    UI_STEP3[&quot;step3.ts&lt;br/&gt;S6&quot;]
+    UI_STEP4[&quot;step4.ts&lt;br/&gt;S6&quot;]
+    UI_APPS[&quot;apps.ts&lt;br/&gt;P3 ~S6&quot;]
+    UI_STOR[&quot;storage.ts&lt;br/&gt;P3 ~S6&quot;]
+    UI_GAUGE[&quot;gauge.ts · state.ts&lt;br/&gt;S6&quot;]
+    UI_SHARED[&quot;ipc.ts · dom.ts · types.ts&lt;br/&gt;P1 ~S6&quot;]
+    UI_MOCK[&quot;mock.ts (yalnız preview)&lt;br/&gt;S6&quot;]
+    UI_BACK[&quot;backup.ts&lt;br/&gt;P3 kaldırıldı S6&quot;]
+    UI_REST[&quot;restore.ts&lt;br/&gt;P4 kaldırıldı S6&quot;]
+  end
+
+  subgraph CORE[&quot;Giriş ve IPC (Rust)&quot;]
+    ENTRY[&quot;main.rs · lib.rs&lt;br/&gt;P1 ~S6&quot;]
+    CMD[&quot;commands.rs&lt;br/&gt;P1 ~S6&quot;]
+    MODELS[&quot;models.rs&lt;br/&gt;P1 ~S6&quot;]
+    CLI[&quot;cli.rs&lt;br/&gt;S5 ~S6&quot;]
+    PREVIEW[&quot;preview.rs&lt;br/&gt;S6&quot;]
+  end
+
+  subgraph SCANNING[&quot;Tarama ve ölçüm&quot;]
+    SCAN[&quot;scanner/&lt;br/&gt;P2 ~S6&quot;]
+    ANALYZER[&quot;analyzer.rs&lt;br/&gt;P2 ~S1&quot;]
+    STORAGE[&quot;storage.rs&lt;br/&gt;P3&quot;]
+  end
+
+  subgraph BACKUPING[&quot;Yedekleme&quot;]
+    BACKUP[&quot;backup.rs&lt;br/&gt;P3 ~S6&quot;]
+    COMPRESSOR[&quot;compressor.rs&lt;br/&gt;P3 ~S5&quot;]
+    MANIFEST[&quot;manifest.rs&lt;br/&gt;P3 ~S5&quot;]
+  end
+
+  subgraph RECOVERY[&quot;recovery/ (paket bütünlüğü)&quot;]
+    BUNDLE[&quot;bundle.rs&lt;br/&gt;S1 ~S6&quot;]
+    INTEGRITY[&quot;integrity.rs&lt;br/&gt;S1 ~S6&quot;]
+  end
+
+  subgraph RESTORING[&quot;Geri yükleme&quot;]
+    RESTORE[&quot;restore.rs&lt;br/&gt;P4 ~S5&quot;]
+    PIPELINE[&quot;pipeline.rs&lt;br/&gt;S5 ~S6&quot;]
+    REGISTRY[&quot;registry.rs&lt;br/&gt;S5 ~S6&quot;]
+    HOST[&quot;host.rs&lt;br/&gt;S5&quot;]
+  end
+
+  subgraph BOOT[&quot;boot_guard/ (dual-boot koruması)&quot;]
+    BG_CORE[&quot;mod · uuid · parse&lt;br/&gt;S3&quot;]
+    BG_SNAP[&quot;snapshot · diff&lt;br/&gt;S3&quot;]
+    BG_REC[&quot;recover · fstab&lt;br/&gt;S3&quot;]
+    BG_WIN[&quot;windows.rs&lt;br/&gt;S3&quot;]
+  end
+
+  subgraph MIGRATE[&quot;migrate/ (çapraz OS)&quot;]
+    MIG_PKG[&quot;packages.rs&lt;br/&gt;S4&quot;]
+    MIG_PATH[&quot;paths.rs&lt;br/&gt;S4 ~S6&quot;]
+    MIG_EXT[&quot;extensions.rs&lt;br/&gt;S4&quot;]
+  end
+
+  subgraph UNATTEND[&quot;unattend/ (cevap dosyaları)&quot;]
+    UN_WIN[&quot;autounattend.rs&lt;br/&gt;S2&quot;]
+    UN_LIN[&quot;linux_export.rs&lt;br/&gt;S4&quot;]
+    UN_SAFE[&quot;safety.rs&lt;br/&gt;S6&quot;]
+  end
+
+  subgraph EXTERNAL[&quot;Dış dünya&quot;]
+    X_DRIVE[&quot;USB / yedek sürücüsü&quot;]
+    X_WINREG[&quot;Windows Registry&quot;]
+    X_ESP[&quot;EFI System Partition&quot;]
+    X_WINGET[&quot;winget&quot;]
+    X_LINPM[&quot;apt · dnf · pacman · flatpak&quot;]
+    X_CODE[&quot;VS Code CLI&quot;]
+    X_NET[&quot;İnternet&quot;]
+  end
+
+  UI_MAIN --&gt; UI_WIZ
+  UI_WIZ --&gt; UI_STEP1
+  UI_WIZ --&gt; UI_STEP2
+  UI_WIZ --&gt; UI_STEP3
+  UI_WIZ --&gt; UI_STEP4
+  UI_WIZ --&gt; UI_GAUGE
+  UI_STEP1 --&gt; UI_APPS
+  UI_STEP1 --&gt; UI_STOR
+  UI_STEP1 --&gt; UI_SHARED
+  UI_STEP2 --&gt; UI_SHARED
+  UI_STEP3 --&gt; UI_SHARED
+  UI_STEP3 --&gt; UI_GAUGE
+  UI_STEP4 --&gt; UI_SHARED
+  UI_SHARED -.-&gt;|?mock| UI_MOCK
+  UI_SHARED --&gt;|invoke / event| CMD
+  UI_BACK -.- UI_SHARED
+  UI_REST -.- UI_SHARED
+  ENTRY --&gt; CMD
+  ENTRY --&gt;|auto-restore| CLI
+  CMD --- MODELS
+  CMD --&gt; SCAN
+  CMD --&gt; ANALYZER
+  CMD --&gt; STORAGE
+  CMD --&gt; BACKUP
+  CMD --&gt; RESTORE
+  CMD --&gt;|start_auto_restore| PIPELINE
+  CMD --&gt; PREVIEW
+  CLI --&gt; PIPELINE
+
+  PREVIEW --&gt; MIG_PKG
+  PREVIEW --&gt; MIG_PATH
+  PREVIEW --&gt; BG_CORE
+  PREVIEW --&gt; UN_SAFE
+  UN_SAFE --&gt; UN_WIN
+  UN_SAFE --&gt; UN_LIN
+  BACKUP --&gt; REGISTRY
+
+  SCAN --&gt; X_WINREG
+  STORAGE --&gt; X_DRIVE
+
+  BACKUP --&gt; SCAN
+  BACKUP --&gt; ANALYZER
+  BACKUP --&gt; STORAGE
+  BACKUP --&gt; COMPRESSOR
+  BACKUP --&gt; MANIFEST
+  BACKUP --&gt; BUNDLE
+  BACKUP --&gt; BG_SNAP
+  BACKUP --&gt; UN_WIN
+  BACKUP --&gt; UN_LIN
+  BACKUP --&gt; MIG_EXT
+  BACKUP --&gt; X_DRIVE
+  BUNDLE --&gt; INTEGRITY
+
+  RESTORE --&gt; MANIFEST
+  RESTORE --&gt; BUNDLE
+  RESTORE --&gt; INTEGRITY
+  RESTORE --&gt; COMPRESSOR
+  RESTORE --&gt; X_WINGET
+
+  PIPELINE --&gt; MANIFEST
+  PIPELINE --&gt; BUNDLE
+  PIPELINE --&gt; INTEGRITY
+  PIPELINE --&gt; COMPRESSOR
+  PIPELINE --&gt; MIG_PATH
+  PIPELINE --&gt; MIG_PKG
+  PIPELINE --&gt; MIG_EXT
+  PIPELINE --&gt; REGISTRY
+  PIPELINE --&gt; BG_REC
+  PIPELINE --&gt; RESTORE
+  PIPELINE --&gt; HOST
+  REGISTRY --&gt; X_WINREG
+  HOST --&gt; X_NET
+  HOST --&gt; X_LINPM
+  HOST --&gt; X_CODE
+  HOST --&gt; X_WINGET
+
+  BG_SNAP --&gt; BG_CORE
+  BG_REC --&gt; BG_CORE
+  BG_REC --&gt; BG_SNAP
+  BG_WIN --&gt;|BootOps| BG_CORE
+  BG_WIN --&gt; X_ESP
+  PIPELINE --&gt;|BootOps| BG_WIN
+
+  classDef same fill:#eceae2,stroke:#8a8878,color:#1d1d1b;
+  classDef newc fill:#9fe0a8,stroke:#2f7a3d,color:#1d1d1b;
+  classDef chg fill:#ffe58f,stroke:#9a7b00,color:#1d1d1b;
+  classDef rem fill:#f6e0db,stroke:#b3402f,stroke-dasharray:5 3,color:#7a2a1f;
+  classDef ext fill:#cfd8e3,stroke:#4a5d78,color:#1d1d1b;
+
+  class UI_WIZ,UI_STEP1,UI_STEP2,UI_STEP3,UI_STEP4,UI_GAUGE,UI_MOCK,PREVIEW,UN_SAFE newc;
+  class UI_MAIN,UI_APPS,UI_STOR,UI_SHARED,ENTRY,CMD,MODELS,CLI,SCAN,BACKUP,BUNDLE,INTEGRITY,PIPELINE,REGISTRY,MIG_PATH chg;
+  class UI_BACK,UI_REST rem;
+  class COMPRESSOR,MANIFEST,ANALYZER,STORAGE,RESTORE,HOST,BG_CORE,BG_SNAP,BG_REC,BG_WIN,MIG_PKG,MIG_EXT,UN_WIN,UN_LIN same;
+  class X_DRIVE,X_WINREG,X_ESP,X_WINGET,X_LINPM,X_CODE,X_NET ext;
+
+  click UI_MAIN href &quot;#card-UI_MAIN&quot;
+  click UI_APPS href &quot;#card-UI_APPS&quot;
+  click UI_STOR href &quot;#card-UI_STOR&quot;
+  click UI_BACK href &quot;#card-UI_BACK&quot;
+  click UI_REST href &quot;#card-UI_REST&quot;
+  click UI_SHARED href &quot;#card-UI_SHARED&quot;
+  click ENTRY href &quot;#card-ENTRY&quot;
+  click CMD href &quot;#card-CMD&quot;
+  click MODELS href &quot;#card-MODELS&quot;
+  click CLI href &quot;#card-CLI&quot;
+  click SCAN href &quot;#card-SCAN&quot;
+  click ANALYZER href &quot;#card-ANALYZER&quot;
+  click STORAGE href &quot;#card-STORAGE&quot;
+  click BACKUP href &quot;#card-BACKUP&quot;
+  click COMPRESSOR href &quot;#card-COMPRESSOR&quot;
+  click MANIFEST href &quot;#card-MANIFEST&quot;
+  click BUNDLE href &quot;#card-BUNDLE&quot;
+  click INTEGRITY href &quot;#card-INTEGRITY&quot;
+  click RESTORE href &quot;#card-RESTORE&quot;
+  click PIPELINE href &quot;#card-PIPELINE&quot;
+  click REGISTRY href &quot;#card-REGISTRY&quot;
+  click HOST href &quot;#card-HOST&quot;
+  click BG_CORE href &quot;#card-BG_CORE&quot;
+  click BG_SNAP href &quot;#card-BG_SNAP&quot;
+  click BG_REC href &quot;#card-BG_REC&quot;
+  click BG_WIN href &quot;#card-BG_WIN&quot;
+  click MIG_PKG href &quot;#card-MIG_PKG&quot;
+  click MIG_PATH href &quot;#card-MIG_PATH&quot;
+  click MIG_EXT href &quot;#card-MIG_EXT&quot;
+  click UN_WIN href &quot;#card-UN_WIN&quot;
+  click UN_LIN href &quot;#card-UN_LIN&quot;
+  click X_DRIVE href &quot;#card-X_DRIVE&quot;
+  click X_WINREG href &quot;#card-X_WINREG&quot;
+  click X_ESP href &quot;#card-X_ESP&quot;
+  click X_WINGET href &quot;#card-X_WINGET&quot;
+  click X_LINPM href &quot;#card-X_LINPM&quot;
+  click X_CODE href &quot;#card-X_CODE&quot;
+  click X_NET href &quot;#card-X_NET&quot;
+  click UI_WIZ href &quot;#card-UI_WIZ&quot;
+  click UI_STEP1 href &quot;#card-UI_STEP1&quot;
+  click UI_STEP2 href &quot;#card-UI_STEP2&quot;
+  click UI_STEP3 href &quot;#card-UI_STEP3&quot;
+  click UI_STEP4 href &quot;#card-UI_STEP4&quot;
+  click UI_GAUGE href &quot;#card-UI_GAUGE&quot;
+  click UI_MOCK href &quot;#card-UI_MOCK&quot;
+  click PREVIEW href &quot;#card-PREVIEW&quot;
+  click UN_SAFE href &quot;#card-UN_SAFE&quot;
+</pre></details>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+  const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  mermaid.initialize({ startOnLoad: true, theme: dark ? 'dark' : 'default', securityLevel: 'loose', flowchart: { htmlLabels: true, useMaxWidth: true } });
+</script>
+</body>
+</html>

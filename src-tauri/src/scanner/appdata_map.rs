@@ -76,6 +76,18 @@ pub struct AppRule {
     pub paths: &'static [PathRule],
 }
 
+/// `HKCU\Software` keys that hold an app's own settings, by winget id. Only plain per-user keys:
+/// `registry::normalize_key` still vets every key (and every value) before it is stored or restored.
+const REGISTRY_KEYS: &[(&str, &[&str])] = &[
+    ("7zip.7zip", &[r"HKCU\Software\7-Zip"]),
+    ("VideoLAN.VLC", &[r"HKCU\Software\VideoLAN\VLC"]),
+];
+
+/// The registry keys to capture for `winget_id` (empty for most apps, which keep settings in files).
+pub fn registry_keys(winget_id: &str) -> &'static [&'static str] {
+    REGISTRY_KEYS.iter().find(|(id, _)| id.eq_ignore_ascii_case(winget_id)).map_or(&[], |(_, keys)| *keys)
+}
+
 pub fn find_rule(display_name: &str) -> Option<&'static AppRule> {
     let name = display_name.trim();
     RULES

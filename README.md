@@ -1,260 +1,217 @@
-# PRE — Post-format Recovery Engine
+# PRE: Post-format Recovery Engine
 
-**Back up everything you need before reinstalling Windows, and get it all back afterwards in one run.**
+**Back up what you need before a reinstall, keep your dual-boot system bootable, and get everything back afterwards, on Windows or on Linux.**
 
-PRE is a lightweight Windows desktop agent built with **Rust + Tauri v2**. Before a format it finds your installed apps, their settings and your personal data, and packs them into verified `zstd` blobs on another drive. After the format it reinstalls your apps silently through **winget** and puts every setting and file back where it was.
+PRE is a lightweight desktop agent built with **Rust + Tauri v2**. Before a format it finds your apps, their settings and your personal data and packs them, with a checksum for every piece, into one self-contained folder, `\PRE_RECOVERY\`, on another drive. After the format it verifies the bundle, puts files and settings back immediately (no network needed), then installs your apps and VS Code extensions as soon as the computer is online.
+
+![Step 1: choose what to keep](docs/screenshots/step1-scan.png)
 
 | | |
 |---|---|
-| **Binary size** | ~5 MB portable `.exe` (release build) |
-| **Memory** | ~30 MB working set |
-| **Platform** | Windows 10 / 11 (x64) |
+| **Platforms** | Windows 10 / 11 (x64) today; the cross-OS engine already maps Windows to Ubuntu/Debian, Fedora and Arch (see [Status](#status-and-limits)) |
 | **Runtime** | Microsoft Edge WebView2 (built into Windows 11) |
-
-> The app window is titled **Post-Format Agent**; PRE is the project name.
+| **Window title** | *Post-Format Agent* (PRE is the project name; the bundled copy is `PRE.exe`) |
 
 ---
 
 ## Table of Contents
-- [Key Features](#key-features)
-- [How It Works](#how-it-works)
-- [Tech Stack](#tech-stack)
-- [Getting Started](#getting-started)
-- [Usage Guide](#usage-guide)
-- [Safety Model](#safety-model)
-- [Backup Format](#backup-format)
-- [Project Structure](#project-structure)
-- [Testing](#testing)
-- [Known Limitations](#known-limitations)
+- [Highlights](#highlights)
+- [The wizard](#the-wizard)
+- [How it works](#how-it-works)
+- [Command line](#command-line)
+- [Tech stack](#tech-stack)
+- [Getting started](#getting-started)
+- [Safety model](#safety-model)
+- [Bundle format](#bundle-format)
+- [Project structure](#project-structure)
+- [Testing and VM notes](#testing-and-vm-notes)
+- [Status and limits](#status-and-limits)
 
 ---
 
-## Key Features
+## Highlights
 
-### 🔍 Automated app & AppData discovery
-- Scans the Windows Registry `Uninstall` keys in **HKLM (64-bit and 32-bit/WOW6432Node)** and **HKCU**. It hides system components, patches and child entries, just as *Apps & features* does.
-- A fixed rule dictionary maps popular apps to their **winget ID** and their **settings locations** under `%APPDATA%`, `%LOCALAPPDATA%` or `%USERPROFILE%`. It covers VS Code (+ Insiders), Brave, Chrome, Edge, Firefox, Discord, Slack, Telegram, Git, JetBrains IDEs (IntelliJ, PyCharm, WebStorm, Rider, CLion, GoLand), Notepad++, OBS Studio, PowerToys, VLC and 7-Zip.
-- **Cache and log exclusions** keep the backup small. Examples: `Cache`, `Code Cache`, `GPUCache`, `CacheStorage` and the Dawn/Shader caches in every Chromium/Electron profile, and `workspaceStorage`/`logs` in VS Code. Each excluded folder is listed in the UI.
-- User folders (Desktop, Documents, Downloads, Pictures, Videos, Music) are read from the registry, so **OneDrive-redirected folders** are found correctly.
+### Zero-touch USB recovery bundle (`\PRE_RECOVERY\`)
+- One folder holds everything: `PRE.exe`, `manifest.json` and `blobs\`. It is built in **`PRE_RECOVERY.partial`**, every chunk is re-read from the drive and compared with its **blake3** checksum, and only then is the folder renamed into place. An older bundle stays until the new one is verified, and is put back if the swap fails. A half-written bundle never looks complete.
+- Each selected app profile or folder becomes one blob: a **streaming zstd** frame (level 3, multithreaded, content checksum, 1 MiB chunks). Hashing and copying use a fixed **256 KiB** buffer, so memory stays flat however big a blob is.
+- **FAT32 sticks work as they are.** A blob over **2 GiB** is split automatically into `.part1`, `.part2`, ...; restore reassembles them and the checksum still covers the whole blob. The destination gets a real test write first.
+- Older `PostFormatBackup\<timestamp>\` backups (manifest 1.0 / 1.1) are still detected and restorable.
 
-### 📦 High-speed zstd packaging with verified integrity
-- Each selected app profile or folder becomes one `.bin` blob: a single **zstd** frame (level 3, multithreaded) with a built-in **content checksum**.
-- **FAT32 USB sticks work as-is, with no reformat.** FAT32 cannot store a file of 4 GB or more, so any blob that grows past **2 GB** is split automatically into `app_x.bin.part1`, `app_x.bin.part2`, … Restore reassembles the parts transparently, and the checksum still covers the whole blob. The destination is checked with a real test write, so a write-protected stick is caught before the backup starts.
-- Restore decodes every blob fully **before** touching the system: checksum, archive structure, every entry path, and file/byte counts against the manifest.
-- Round trips are tested to be **byte-identical**, both on synthetic data and on real profiles (`.gitconfig`, OBS Studio, project folders).
+### Partition-safe unattended install exports
+- Optional answer files for an install stick: **`autounattend.xml`** (Windows), **`autoinstall.yaml`** (Ubuntu), **`ks.cfg`** (Fedora). They skip the language and account questions and start `PRE --auto-restore` after the first sign-in or boot.
+- **Partitioning always stays manual.** The Windows file has no `DiskConfiguration`; the Ubuntu file lists `storage` and `identity` under `interactive-sections`; the Fedora file has no storage commands. The wizard reads each generated file back and shows whether any disk directive is present, so the "you choose the disk" badge is a check, not a promise.
+- Files are also copied to the top of the drive, but never over an answer file that PRE did not write.
 
-### ⚠️ Failsafe risk badges
-- Any folder whose **unselected** contents reach **1 GB or 5,000 files** gets a yellow badge in the storage tree. A banner lists the top-most flagged folders.
-- The count is selection-aware: picking a subfolder lowers its parent's risk. OS-owned folders (`C:\Windows`, `Program Files`, `$Recycle.Bin`, …) are exempt.
-- **Start backup** stays disabled until you confirm the flagged folders. The confirmation resets whenever that list changes.
+### Dual-boot EFI & GRUB guard (`boot_guard`)
+- Before the format: a **non-destructive snapshot** of the other systems' `/EFI/*` folders (for example `/EFI/ubuntu`, `/EFI/fedora`), the partition table and the EFI partition's UUID. **`/EFI/Microsoft` is never read for backup and never written on restore** (Windows owns it); the shared `/EFI/Boot` fallback is skipped too.
+- After the format: missing or overwritten files are put back, missing firmware boot entries are re-registered (append only, the default boot order is never changed), and every file is checked against its blake3 first.
+- If the EFI partition's **UUID changed**, Linux that mounts it by UUID would drop to emergency mode. PRE says so, writes **`fix_fstab_uuid.sh`** (it edits only the EFI line of `/etc/fstab`, after saving a backup copy) and shows it in the restore step.
+- All machine access goes through a `BootOps` trait; the real Windows implementation uses PowerShell, `mountvol` and `bcdedit`.
 
-### 🚀 Silent winget reinstall & AppData restore
-- Reinstalls every recognized app with
-  `winget install --id <ID> --exact --source winget --silent --accept-source-agreements --accept-package-agreements`.
-  Each ID is installed **exactly once**, even if the app has several settings folders.
-- Apps are installed **first**, then settings are extracted, so your configuration replaces the installer's defaults.
-- Paths are expanded for the **new** user profile. Folders backed up from `C:\Users\OldName\…` are moved to the current profile automatically.
-- **Standalone recovery:** every backup puts a copy of the agent (`PostFormatAgent.exe`) next to it. After the format, run it from the backup drive and it opens the Restore screen with your backup already selected.
+### Cross-OS migration engine (Windows <-> Linux)
+- A bidirectional **78-app `packages_map.json`** (winget, apt, dnf, pacman, Flatpak) classifies every app as `ExactMatch`, `AlternativeAvailable` (with substitutes) or `OsExclusive`. Nothing is silently dropped; an optional `\PRE_RECOVERY\packages_map.json` extends or overrides it.
+- **Config and dotfile translation** moves only what works on the other system, for example `%APPDATA%\Code\User` <-> `~/.config/Code/User`, `.gitconfig`, `~/.ssh` (restored with mode 700/600), Blender and OBS user content, browser bookmarks. Registry entries, OS-specific binaries (`.dll`, `.exe`, `.so`, ...) and data encrypted with the Windows user key (browser cookies, saved logins, Chromium `Local State`) are never migrated, and every skip is reported with its reason.
+- **VS Code extensions** travel as a list of validated IDs (`publisher.name`) and are reinstalled through the editor's CLI. The native extension folders are never copied across systems.
+
+### Four-step wizard and dual-track restore
+- A guided wizard replaces the old tabs: **Scan and select**, **Safety check**, **Build the bundle**, **Restore**.
+- **Track A (offline, immediate):** files and settings, `HKCU\Software` registry entries (Windows to Windows only), and boot-guard recovery.
+- **Track B (online):** probes the network **every 3 seconds, for as long as it takes**, then installs packages in batches and VS Code extensions, with retries. Every pending item has **Skip** and **Retry now**.
+- A **blake3 gate** runs first: every chunk is verified in parallel before a single file, registry key, EFI entry or package command. The first damaged chunk stops everything and is named.
+- A prominent **dry run** checks everything and changes nothing.
+
+### Still here from earlier versions
+- Registry-based app discovery (HKLM, WOW6432Node, HKCU) mapped to winget IDs and settings locations for popular apps, with cache and log exclusions.
+- **Failsafe risk badges:** unselected folders of 1 GB or 5,000 files are flagged, and the build waits for your confirmation.
+- Silent `winget install --id <ID> --exact --source winget --silent ...`, once per ID, with profile remapping onto the new user profile.
 
 ---
 
-## How It Works
+## The wizard
+
+### 1. Scan and select
+Pick the system you will restore onto (Windows, Ubuntu / Debian, Fedora, Arch). Every scanned app shows a compatibility badge and where its settings will go, or why they stay behind. Tick folders in the lazy tree; large folders you leave out are flagged in amber.
+
+### 2. Safety check
+![Step 2: safety check](docs/screenshots/step2-safety.png)
+
+Check the EFI partition (read-only, needs administrator rights) to see which boot folders will be backed up, with `/EFI/Microsoft` marked untouched. Choose which install files to generate; the partition-safety verdict is computed from the generated text.
+
+### 3. Build the bundle
+![Step 3: build the bundle](docs/screenshots/step3-build.png)
+
+Choose the USB drive. The **pre-flight summary** shows the selection, the estimated compressed size, free space **including the bundle that is already there** (it is kept until the new one verifies), and whether FAT32 splitting applies. The gauge in the left rail shows how the bundle sits on the drive, with a tick at every 2 GiB part, and doubles as the progress bar: blue while compressing, green while every chunk is read back and checked. Live throughput and ETA come from the same telemetry the restore uses.
+
+### 4. Restore
+![Step 4: restore](docs/screenshots/step4-restore.png)
+
+Opens by itself when PRE starts with `--auto-restore`, and can be opened manually for any `\PRE_RECOVERY\` or legacy `\PostFormatBackup\` bundle. **Track A** and **Track B** run side by side with live status; when the EFI partition's UUID changed, a rescue card shows `fix_fstab_uuid.sh` with a Copy button.
+
+> The screenshots above come from the **sample-data preview** (`npm run preview:mock`), not from a real machine.
+
+---
+
+## How it works
 
 ```mermaid
 flowchart LR
-    subgraph PRE_FORMAT["① Pre-Format Packaging"]
-        A[Registry scan<br/>HKLM + HKCU] --> C[Selection UI<br/>apps · folders · risk badges]
-        B[AppData rule map<br/>+ folder size analyzer] --> C
-        C --> D[Plan validation<br/>space · system drive · nesting]
-        D --> E[zstd packer<br/>.bin blobs + checksum]
+    subgraph BUILD["Build (before the format)"]
+        A[Scan apps and folders] --> B[Select + safety check]
+        B --> C[Stage in PRE_RECOVERY.partial<br/>zstd blobs + blake3<br/>boot snapshot + answer files]
+        C --> D[Re-read every chunk<br/>then rename into place]
     end
-
-    E --> F[("E:\PostFormatBackup\YYYYMMDD-HHMMSS\<br/>backup_manifest.json<br/>app_*.bin · data_*.bin<br/>+ PostFormatAgent.exe")]
-
-    subgraph POST_FORMAT["② Post-Format Restoration"]
-        G[Auto-detect backup<br/>next to exe / on drives] --> H[Verify every blob<br/>checksum · paths · counts]
-        H --> I[winget silent install<br/>once per app ID]
-        I --> J[Extract to %APPDATA% /<br/>%LOCALAPPDATA% / original paths]
+    D --> E[("\PRE_RECOVERY\<br/>PRE.exe · manifest.json<br/>blobs\ · boot_guard\ · unattend\")]
+    subgraph RESTORE["Restore (after the format)"]
+        F[blake3 gate<br/>every chunk, in parallel] --> G[Plan + full decode<br/>read-only]
+        G --> H[Track A: files · registry · boot guard]
+        H --> I[Track B: wait for network every 3 s<br/>packages · VS Code extensions]
     end
-
-    F --> G
+    E --> F
 ```
 
-1. **Scan:** Rust reads the registry, matches apps against the rule dictionary and measures folders with `walkdir`.
-2. **Select:** the UI shows apps and a folder tree. Risk badges flag large unselected data.
-3. **Plan:** Rust checks free space against the uncompressed size, refuses the Windows system drive, and drops nested or duplicate selections.
-4. **Package:** blobs are streamed through zstd into a timestamped folder. `backup_manifest.json` is written last, and atomically.
-5. **Restore:** after reinstalling Windows, the agent verifies the whole backup, reinstalls apps, then extracts every blob to its original location.
-
-All heavy work (registry, filesystem, compression, winget) runs in **Rust**. The web frontend only handles the UI and talks to Rust through typed IPC commands.
+All heavy work (registry, filesystem, compression, hashing, EFI, package managers) runs in **Rust**. The TypeScript frontend only draws the UI and talks to Rust through typed commands and events. Everything that touches the machine sits behind a trait (`Installer`, `NetProbe`, `Clock`, `BootOps`, `RegistryOps`, ...), so the whole pipeline is tested with mocks and temp folders.
 
 ---
 
-## Tech Stack
+## Command line
+
+```text
+PRE --auto-restore [--bundle <dir>] [--target-user <name>] [--dry-run] [--headless | --window]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--auto-restore` | Restore from a bundle. Without `--bundle`, the bundle is found next to the program: `manifest.json` beside it, a `PRE_RECOVERY\` folder, or the newest `PostFormatBackup\<timestamp>\`. |
+| `--bundle <dir>` | A `\PRE_RECOVERY\` folder, a legacy backup folder, or its manifest. |
+| `--target-user <name>` | Whose home gets the files. **Required on Linux** (the service runs as root); on Windows it can only be the signed-in user. System accounts (uid below 1000) are refused. |
+| `--dry-run` | Verify and report; change nothing, and do not wait for the network. |
+| `--headless` | On Windows, run without a window (log lines go to stdout and `pre-auto-restore.log`). |
+| `--window` | On Linux, open the window (the default there is headless, for the root `systemd` service). |
+
+Windows opens the wizard on the restore step and starts by itself. Exit codes of the headless run: `0` ok, `1` finished with failures, `2` usage or unusable bundle, `3` integrity gate failed (nothing written), `130` cancelled. Existing files are **kept**, never overwritten, in an unattended restore.
+
+---
+
+## Tech stack
 
 | Layer | Technology | Purpose |
 |---|---|---|
-| Desktop framework | **Tauri v2** | Native window, IPC bridge, WebView2 frontend |
+| Desktop framework | **Tauri v2** | Native window, IPC and events, WebView2 frontend |
 | Backend | **Rust** (edition 2024) | All system access and heavy work |
-| Compression | [`zstd`](https://crates.io/crates/zstd) (`zstdmt`) | Multithreaded blob compression with content checksums |
-| Registry | [`winreg`](https://crates.io/crates/winreg) | Installed-app discovery, user shell folders |
-| Filesystem | [`walkdir`](https://crates.io/crates/walkdir) | Folder sizes, file counts, packaging walk |
-| Serialization | `serde` / `serde_json` | Manifest schema and IPC payloads |
-| Frontend build | **Vite** | Dev server and bundling |
-| UI language | **TypeScript** (strict) | Selection tree, risk logic, views |
-| Styling | **Tailwind CSS v4** (`@tailwindcss/vite`) | UI styling |
-| App installs | **Winget CLI** | Silent post-format reinstall |
-| Drive info | `kernel32` FFI | Drive list, labels, free space (no extra crates) |
+| Compression | `zstd` (`zstdmt`) | Streaming, multithreaded blobs with content checksums |
+| Integrity | `blake3`, `rayon` | Parallel per-chunk checksums |
+| Registry | `winreg`, `reg.exe` | App discovery; HKCU capture and restore |
+| Filesystem | `walkdir` | Sizes, file counts, packaging walk |
+| Serialization | `serde` / `serde_json` | Manifest schema, IPC payloads |
+| Frontend | **TypeScript** (strict) + **Vite** | Wizard, no UI framework |
+| Styling | CSS tokens (Tailwind v4 reset) | Warm-neutral light design, system fonts only (works offline) |
+| Installs | winget, apt, dnf, pacman, Flatpak, VS Code CLI | Behind the `Installer` trait |
 
 ---
 
-## Getting Started
+## Getting started
 
 ### Prerequisites
 | Tool | Notes |
 |---|---|
 | [Rust](https://rustup.rs) (stable, `x86_64-pc-windows-msvc`) | `winget install Rustlang.Rustup` |
-| Visual Studio 2022 Build Tools | Workload **"Desktop development with C++"** (MSVC linker + Windows SDK) |
-| [Node.js](https://nodejs.org) + npm | For Vite / TypeScript / Tauri CLI |
+| Visual Studio 2022 Build Tools | Workload **"Desktop development with C++"** |
+| [Node.js](https://nodejs.org) + npm | For Vite, TypeScript and the Tauri CLI |
 | WebView2 Runtime | Preinstalled on Windows 11 |
 
-```powershell
-winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-```
+> **Several Visual Studio installs?** Rust may pick one that has the linker but no C++ libraries (`LNK1104: cannot open file 'msvcrt.lib'`). Build from the **x64 Native Tools Command Prompt for VS 2022**.
 
-> **Several Visual Studio installs?** If a newer VS install has the linker but no C++ libraries, Rust may pick it and fail with `LNK1104: cannot open file 'msvcrt.lib'`. Build from the **x64 Native Tools Command Prompt for VS 2022**, or add the C++ workload to that install.
-
-### Clone & install
 ```powershell
 git clone https://github.com/alpsei/PRE.git
 cd PRE
-npm install
+npm ci
 ```
 
-### Run in development
 ```powershell
-npm run tauri dev
+npm run tauri dev                          # run the app with hot reload
+npm run tauri build -- --no-bundle         # portable exe only
+npm run tauri build                        # exe + NSIS and MSI installers
+npm run build                              # type-check and build the frontend only
+npm run preview:mock                       # look at the wizard in a browser with sample data (no backend)
 ```
 
-### Build
-```powershell
-# Portable executable only (~5 MB): target\release\post-format-agent.exe
-npm run tauri build -- --no-bundle
+`npm run preview:mock` serves a build that answers every call with sample data (`?mock`). It never touches your computer and is not part of the normal bundle. Handy deep links: `&step=1..4`, `&drive=E`, `&autorestore`, `&dry`, `&scenario=uuid|damaged|offline`.
 
-# Portable exe + NSIS and MSI installers
-npm run tauri build
-```
-
-> **Low on space on C:?** A debug `target/` folder can reach ~6 GB. Point the build at another drive:
-> `set CARGO_TARGET_DIR=D:\pre-build-target`
+> **Low on space on C:?** A debug `target/` can reach ~6 GB: `set CARGO_TARGET_DIR=D:\pre-build-target`.
 
 ---
 
-## Usage Guide
-
-### 1. Before formatting: create a backup
-Plug in an **external drive or USB flash drive** (or use a secondary partition), then launch PRE.
-
-1. **Applications & Profiles:** recognized apps with settings on disk are preselected. Each shows its winget ID, settings path, size after exclusions, and the exclusion rules applied. Toggle apps as needed; unrecognized apps can still be ticked and are listed in the manifest for manual reinstall.
-2. **User Data & Storage Tree:** tick the folders to keep (Desktop, Documents, …, any custom path, or folders on any drive). **Check every yellow ⚠ badge.** A badge means a large amount of data in that folder is *not* selected and will be lost when you format.
-3. **Backup Destination:**
-   - Pick the target drive. The Windows drive is disabled.
-   - Click **Review plan**. It shows each source, the space needed versus free space, and any blocking problems.
-   - Confirm any flagged folders you are deliberately leaving out.
-   - Click **Start backup**, which shows live progress and has a Cancel button.
-
-The result looks like:
-```
-E:\PostFormatBackup\
-├── PostFormatAgent.exe              ← run this after the format
-└── 20261111-153248\
-    ├── backup_manifest.json
-    ├── app_brave.bin
-    ├── app_microsoft_visual_studio_code_user.bin
-    ├── app_git.bin
-    └── data_documents.bin
-```
-
-> 💡 Close browsers, Discord and similar apps before backing up. Files they keep locked are skipped and listed in the result, never silently corrupted.
-
-> ⚠️ A clean Windows install can delete **every partition on the system disk**. An external drive is the safest destination.
-
-### 2. After formatting: restore
-1. Make sure **winget** works (`winget --version`). On a fresh install you may need to update **App Installer** from the Microsoft Store.
-2. Plug in the backup drive and run **`E:\PostFormatBackup\PostFormatAgent.exe`**. It finds the backup and opens the **Restore** tab.
-   You can also launch it with a path: `PostFormatAgent.exe --restore E:\PostFormatBackup\20261111-153248`
-3. Choose the options:
-   - **Install apps with winget:** silent installs, one per app.
-   - **Overwrite existing files:** needed so your settings replace installer defaults.
-   - *Advanced:* **test restore into a folder**, a sandbox that writes everything below a folder of your choice instead of the real locations.
-4. Click **Verify backup**. Every blob is fully decoded and checked, and any existing files at the targets are counted. Nothing is written yet.
-5. Optionally click **Dry run** to see exactly what would be installed and written.
-6. Click **Restore**, after confirming the overwrite of existing files if asked. The report lists every app's install status and every restored location.
-
-> If an installer starts its app straight away (e.g. Discord), that app's settings may be locked and reported as failed. Close the app and run **Restore** again with *Install apps* turned off.
-
----
-
-## Safety Model
+## Safety model
 
 | Risk | Safeguard |
 |---|---|
-| Forgetting a dataset or photo folder | Risk badges for unselected data ≥ 1 GB / 5,000 files, plus a required confirmation |
-| Backing up to the disk that gets wiped | System drive refused as destination; external drive recommended |
-| Running out of space mid-backup | Free space checked against the **uncompressed** size + 256 MB margin, re-checked at start |
-| Backup folder inside a selected source | Detected and blocked |
-| Locked or changing files | Skipped or zero-padded and **listed** in `skipped_files`, never silently corrupted |
-| Corrupted or tampered blob | Checksum + structure verification of **all** blobs before **any** install or write |
-| Malicious paths in a manifest | Settings paths limited to `%APPDATA%` / `%LOCALAPPDATA%` / `%USERPROFILE%`; `..` rejected; never writes into Windows, Program Files or ProgramData; winget IDs validated |
-| Half-written files on crash | Each file written to a temp file and renamed into place; manifest written atomically |
-| Overwriting newer local files | Existing files counted and shown during verification; overwrite needs confirmation, or keep-existing mode |
+| Forgetting a dataset or photo folder | Risk badges for unselected data of 1 GB / 5,000 files or more, plus a required confirmation |
+| Backing up to the disk that gets wiped | The Windows drive is refused as a destination |
+| Running out of space | Free space checked against the uncompressed size, the bundle already on the drive and a 256 MB margin |
+| A half-written or damaged bundle | Staging folder + re-read of every chunk before the rename; the blake3 gate before any restore write |
+| Linux stops booting after the reinstall | `boot_guard` snapshot and recovery; `/EFI/Microsoft` never touched; UUID-change rescue script |
+| An installer wiping a partition | Answer files never contain disk directives (checked on the generated text); installers keep asking |
+| Malicious or odd manifests | Targets limited to the user profile (or the target user's home on Linux); `..` rejected; Windows, Program Files and ProgramData never written; package and extension IDs validated; registry limited to `HKCU\Software` with `Run`, `Policies`, `Winlogon` and similar keys refused |
+| Windows-only data on Linux | Registry, binaries and DPAPI-encrypted browser data are skipped and reported |
+| Half-written files on a crash | Each file goes to a temp name and is renamed into place |
+| Overwriting newer local files | Unattended restores keep existing files and report them |
 
 ---
 
-## Backup Format
+## Bundle format
 
-### `backup_manifest.json`
-```jsonc
-{
-  "manifest_version": "1.0",
-  "created_at": "2026-11-11T15:32:48Z",
-  "os": "Windows",
-  "user_profile": "C:\\Users\\alper",          // used to move custom paths onto the new profile
-  "apps": [
-    {
-      "id": "Microsoft.VisualStudioCode",       // winget ID (null = manual reinstall)
-      "name": "Microsoft Visual Studio Code (User)",
-      "version": "1.95.0",
-      "config_path": "%APPDATA%\\Code\\User",   // null for reinstall-only apps
-      "blob_file": "app_microsoft_visual_studio_code_user.bin",
-      "excludes": ["workspaceStorage", "History", "CachedData", "logs"],
-      "original_size_bytes": 12345678, "compressed_size_bytes": 2345678, "file_count": 420
-    }
-  ],
-  "custom_paths": [
-    {
-      "original_path": "C:\\Users\\alper\\Documents",
-      "blob_file": "data_documents.bin",
-      "original_size_bytes": 0, "compressed_size_bytes": 0, "file_count": 0
-    }
-  ],
-  "skipped_files": [{ "path": "…", "reason": "…" }]
-}
+```
+E:\PRE_RECOVERY\
+├── PRE.exe                  # the portable agent (checksummed)
+├── manifest.json            # version 2.0
+├── blobs\                   # app_*.bin / data_*.bin (or *.partN on FAT32)
+├── boot_guard\              # optional: snapshot.json + efi\<name>\ copies, fix_fstab_uuid.sh if needed
+└── unattend\                # optional: autounattend.xml, autoinstall.yaml, ks.cfg
 ```
 
-### Split blobs (manifest 1.1)
-A blob larger than 2 GB is stored as ordered `<blob_file>.part1`, `.part2`, … (the plain `.bin` file does not exist). The manifest entry then lists them, and restore checks that every part is present with the recorded size before decoding anything:
-```jsonc
-"blob_file": "data_documents.bin",
-"blob_parts": [
-  { "file": "data_documents.bin.part1", "size_bytes": 2147483648 },
-  { "file": "data_documents.bin.part2", "size_bytes": 912345678 }
-]
-```
-`manifest_version` is `"1.1"` only when a backup contains a split blob; otherwise it stays `"1.0"`. When copying a backup, copy **all** parts.
+`manifest.json` (2.0) keeps the 1.x keys and adds a blake3 for every blob (or part), the bundled agent, the OS the bundle was made on (`target_os`), the captured registry values (`registry`) and the VS Code extension list (`vscode_extensions`). A 2.0 manifest without checksums is refused. Versions 1.0 and 1.1 (`backup_manifest.json`, no checksums) are still read; their only protection is the full decode, and the restore says so.
 
-### `.bin` blobs (PFAB v1)
-One zstd frame with a content checksum, wrapping a minimal archive (stored as one file, or cut into 2 GB parts):
+A `.bin` blob is one zstd frame with a content checksum around a minimal archive:
 ```
 "PFAB" | version u8 | root kind u8 (1 = directory, 2 = single file)
 entry*: tag u8 | path_len u32 LE | path (UTF-8, '/'-separated, relative)
@@ -262,61 +219,67 @@ entry*: tag u8 | path_len u32 LE | path (UTF-8, '/'-separated, relative)
         tag 2 = file → size u64 LE | mtime u64 LE | data
 tag 0 = end of archive
 ```
+Extraction rejects `..`, empty, `\` and `:` path segments.
 
 ---
 
-## Project Structure
+## Project structure
 ```
-├── index.html                 # UI shell (four tabs)
+├── index.html, vite.config.ts
 ├── src/                       # Frontend: UI only, no OS access
-│   ├── apps.ts                # Applications & Profiles tab
-│   ├── storage.ts             # Storage tree + failsafe risk logic
-│   ├── backup.ts              # Destination, plan review, progress
-│   ├── restore.ts             # Detection, verification, dry run, restore
-│   ├── ipc.ts / types.ts      # Typed IPC wrappers, mirrors of Rust models
-│   └── dom.ts                 # DOM helpers, formatting, risk badge
+│   ├── wizard.ts, step1..4.ts # rail + the four steps
+│   ├── apps.ts, storage.ts    # app list with badges, folder tree + failsafe risk logic
+│   ├── gauge.ts, state.ts     # bundle gauge, choices shared between steps
+│   ├── ipc.ts, types.ts, dom.ts
+│   ├── mock.ts                # sample data (preview build only)
+│   └── styles.css
 ├── src-tauri/src/             # Backend: all heavy work
-│   ├── scanner/               # registry.rs (Uninstall keys), appdata_map.rs (rule dictionary)
-│   ├── analyzer.rs            # Shared walk, sizes, risk thresholds
-│   ├── storage.rs             # User shell folders, drives, free space
-│   ├── backup.rs              # Plan validation + packaging orchestration
-│   ├── compressor.rs          # PFAB zstd writer / verifier / extractor
-│   ├── manifest.rs            # Manifest schema, atomic writer
-│   ├── restore.rs             # Detection, verification, winget, extraction
-│   └── commands.rs            # Tauri IPC commands
-└── docs/memory-bank/          # Architecture docs & decision log (ADL-0001…0007)
+│   ├── lib.rs, main.rs, commands.rs, models.rs
+│   ├── cli.rs                 # --auto-restore flags and bundle discovery
+│   ├── pipeline.rs            # blake3 gate, plan, Track A / Track B, telemetry
+│   ├── backup.rs, restore.rs, compressor.rs, manifest.rs
+│   ├── recovery/              # bundle layout, staging, blake3
+│   ├── boot_guard/            # EFI snapshot, recovery, fstab fix, BootOps (+ Windows impl)
+│   ├── migrate/               # packages_map.json, path rules, VS Code extensions
+│   ├── unattend/              # autounattend.xml, autoinstall.yaml, ks.cfg, safety checks
+│   ├── registry.rs, host.rs   # registry capture/restore; real clock, probe, installers
+│   ├── preview.rs             # read-only wizard previews
+│   └── scanner/, analyzer.rs, storage.rs
+└── docs/                      # component map, screenshots
 ```
 
 ---
 
-## Testing
+## Testing and VM notes
+
 ```powershell
 cd src-tauri
-
-# Unit + integration tests (33): rules, analyzer, blob round trips,
-# corruption/path-traversal rejection, plan validation, full mock restore
-cargo test
-
-# Opt-in host tests
-cargo test host_smoke -- --ignored --nocapture            # real registry / AppData / drive scan
-cargo test host_winget_version -- --ignored --nocapture   # read-only winget check
-
-# Real backup to a drive, then full restore into a temp sandbox, compared byte-for-byte
-$env:PFA_E2E_TARGET = "D:\"
-cargo test host_backup_restore_e2e -- --ignored --nocapture
+cargo test          # 250 tests, all with mocks and temp folders
+cargo check --all-targets
+cd ..
+npm run build       # type-check + bundle the frontend
 ```
-The end-to-end tests use a fake installer (no apps are actually installed) and remove the backups they create.
+
+The unit tests never touch the registry, the EFI partition, winget or the network. Opt-in host tests (`host_smoke`, `host_backup_restore_e2e`, `host_winget_version`) read the real machine and are ignored by default.
+
+**Trying the real paths: use a virtual machine.** The pieces that change a machine are written but were never run by the developer on a real system:
+- *Windows VM (UEFI, with a second virtual disk for the bundle):* build a bundle, reinstall or use a fresh VM, run `PRE.exe --auto-restore --dry-run` first, then without `--dry-run`. Check the registry entries, winget installs and the boot-guard report.
+- *Dual-boot VM (Windows + Ubuntu on one UEFI disk):* take the boot snapshot, reinstall Windows (this overwrites the Ubuntu boot files), run the restore as administrator, and check that Ubuntu boots again. If the ESP's UUID changed, run the generated `fix_fstab_uuid.sh` from a live USB.
+- *Linux first boot:* the answer files install a `systemd` service that runs `PRE --auto-restore --bundle ... --target-user ...` as root. A native Linux build of `PRE` is not produced yet, so this path is untested.
 
 ---
 
-## Known Limitations
-- **Windows only.** Network drives are not auto-scanned for backups.
-- **App recognition is rule-based:** apps outside the dictionary are listed for manual reinstall rather than mapped through winget.
-- **No native folder picker yet:** custom folders are entered as paths.
-- **Space check is conservative:** it uses the uncompressed size.
-- **UAC prompts:** some installers may still show one even in silent mode.
-- **Windows 10:** may need the WebView2 runtime installed before running the standalone exe.
+## Status and limits
+
+- **Phase A (Windows runtime and the cross-OS logic) is implemented.** Steps 1 to 6 are covered by tests and type checks. The wizard has been reviewed only through the sample-data preview, not against the real backend on a real machine.
+- **Compile-checked only so far:** the real Windows bindings (`reg.exe`, `bcdedit`, `mountvol`, winget), the Linux installers (apt, dnf, pacman, Flatpak), `chown`/`chmod` handling and the `/etc/passwd` and `os-release` lookups.
+- **Phase B (not started):** a Linux implementation of `BootOps` (`lsblk`, `efibootmgr`, `/boot/efi`) and a native Linux build of `PRE`.
+- **Registry capture** covers only per-app `HKCU\Software` keys with a rule (7-Zip and VLC so far).
+- **Browser profiles:** Chrome, Edge and Brave bookmarks migrate to Linux; Firefox's profile folder does not yet.
+- **No native folder picker:** custom folders are typed as paths or picked in the tree.
+- A finished item cannot be retried from the UI; only items still waiting can be skipped or retried.
+- Some installers may still show a UAC prompt even when silent; Windows 10 may need the WebView2 runtime.
 
 ---
 
-<sub>Architecture decisions are documented in [`docs/memory-bank/decisionLog.md`](docs/memory-bank/decisionLog.md).</sub>
+<sub>A clickable component map is in [`docs/map.html`](docs/map.html).</sub>

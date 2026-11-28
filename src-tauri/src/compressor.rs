@@ -51,6 +51,9 @@ pub struct BlobStats {
     pub skipped: Vec<SkippedFile>,
     /// Empty when the blob is a single `.bin` file; otherwise the `.partN` files in order.
     pub parts: Vec<BlobPart>,
+    /// blake3 (hex) of a single-file blob, computed while writing. `None` for split blobs
+    /// (each part carries its own).
+    pub blake3: Option<String>,
 }
 
 /// `<blob>.part<n>` next to `blob_path` (`n` starts at 1).
@@ -67,18 +70,28 @@ struct SplitWriter {
     part_size: u64,
     file: Option<File>,
     written: u64,
+    /// blake3 of the bytes written to the current part.
+    hasher: blake3::Hasher,
     closed: Vec<BlobPart>,
 }
 
 impl SplitWriter {
     fn new(blob_path: &Path, part_size: u64) -> Self {
-        SplitWriter { blob_path: blob_path.to_path_buf(), part_size: part_size.max(1), file: None, written: 0, closed: Vec::new() }
+        SplitWriter {
+            blob_path: blob_path.to_path_buf(),
+            part_size: part_size.max(1),
+            file: None,
+            written: 0,
+            hasher: blake3::Hasher::new(),
+            closed: Vec::new(),
+        }
     }
 
     fn open_next(&mut self) -> io::Result<()> {
         let n = self.closed.len() + 1;
         self.file = Some(File::create(part_path(&self.blob_path, n))?);
         self.written = 0;
+        self.hasher.reset();
         Ok(())
     }
 
@@ -87,7 +100,8 @@ impl SplitWriter {
             file.sync_all()?;
             let n = self.closed.len() + 1;
             let name = part_path(&self.blob_path, n).file_name().unwrap_or_default().to_string_lossy().into_owned();
-            self.closed.push(BlobPart { file: name, size_bytes: self.written });
+            let blake3 = Some(self.hasher.finalize().to_hex().to_string());
+            self.closed.push(BlobPart { file: name, size_bytes: self.written, blake3 });
         }
         Ok(())
     }
@@ -112,6 +126,7 @@ impl Write for SplitWriter {
         }
         let room = (self.part_size - self.written).min(buf.len() as u64) as usize;
         let n = self.file.as_mut().expect("part is open").write(&buf[..room])?;
+        self.hasher.update(&buf[..n]); // hash exactly what the file accepted
         self.written += n as u64;
         Ok(n)
     }
@@ -148,7 +163,7 @@ pub fn write_blob(
         if stats.parts.len() == 1 {
             // Small blobs keep the plain `.bin` name (and the 1.0 manifest shape).
             fs::rename(part_path(blob_path, 1), blob_path)?;
-            stats.parts.clear();
+            stats.blake3 = stats.parts.pop().and_then(|p| p.blake3);
         }
         Ok(stats)
     });
@@ -221,7 +236,16 @@ pub struct ExtractStats {
     pub existing: u64,
     /// Existing files left untouched because overwriting was off.
     pub kept: u64,
+    /// Files not written because the entry filter refused them (cross-OS restores). Still counted in `files`.
+    pub filtered: u64,
 }
+
+/// Decides per archive entry (path relative to the blob root, '/'-separated) whether it may be
+/// written; `Err` carries the reason that is reported for the skipped entry.
+pub type EntryFilter<'a> = dyn Fn(&str) -> Result<(), String> + 'a;
+
+/// At most this many skipped entries are listed individually (all are counted in `filtered`).
+const MAX_LISTED_SKIPS: usize = 200;
 
 /// The files that make up a blob, in stream order: the single file `dir/blob_file`, or
 /// `dir/<part.file>` for each part of a split blob.
@@ -270,7 +294,21 @@ pub fn verify_blob(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64),
 ) -> io::Result<ExtractStats> {
-    process_blob(parts, dest, None, cancel, on_progress)
+    process_blob(parts, dest, None, None, &mut Vec::new(), cancel, on_progress)
+}
+
+/// [`verify_blob`] that also applies `filter`, so a cross-OS restore (or its dry run) learns exactly
+/// which entries would be skipped and why, without writing anything.
+pub fn verify_blob_filtered(
+    parts: &[PathBuf],
+    dest: Option<&Path>,
+    filter: &EntryFilter,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<(ExtractStats, Vec<SkippedFile>)> {
+    let mut skipped = Vec::new();
+    let stats = process_blob(parts, dest, None, Some(filter), &mut skipped, cancel, on_progress)?;
+    Ok((stats, skipped))
 }
 
 /// Unpacks a blob into `dest` (a directory, or the target file path for single-file blobs).
@@ -283,7 +321,64 @@ pub fn extract_blob(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64),
 ) -> io::Result<ExtractStats> {
-    process_blob(parts, Some(dest), Some(overwrite), cancel, on_progress)
+    process_blob(parts, Some(dest), Some(overwrite), None, &mut Vec::new(), cancel, on_progress)
+}
+
+/// [`extract_blob`] that asks `filter` about every entry first. Refused entries are not written;
+/// they are returned (up to [`MAX_LISTED_SKIPS`]) with the reason, and counted in `filtered`.
+pub fn extract_blob_filtered(
+    parts: &[PathBuf],
+    dest: &Path,
+    overwrite: bool,
+    filter: &EntryFilter,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<(ExtractStats, Vec<SkippedFile>)> {
+    let mut skipped = Vec::new();
+    let stats = process_blob(parts, Some(dest), Some(overwrite), Some(filter), &mut skipped, cancel, on_progress)?;
+    Ok((stats, skipped))
+}
+
+/// Reads the file entry `rel` (e.g. `extensions.json`) out of a blob without extracting anything.
+/// `Ok(None)` when the blob has no such file; an entry larger than `max_bytes` is an error.
+pub fn read_entry(parts: &[PathBuf], rel: &str, max_bytes: u64) -> io::Result<Option<Vec<u8>>> {
+    if parts.is_empty() {
+        return Err(invalid("blob has no files"));
+    }
+    let mut dec = zstd::Decoder::new(PartsReader { paths: parts, next: 0, current: None })?;
+    let mut header = [0u8; 6];
+    dec.read_exact(&mut header)?;
+    if &header[..4] != MAGIC || header[4] != FORMAT_VERSION {
+        return Err(invalid("not a PFAB v1 blob"));
+    }
+    let never = AtomicBool::new(false);
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        let tag = read_u8(&mut dec)?;
+        if tag == TAG_END {
+            return Ok(None);
+        }
+        let mut raw = vec![0u8; read_u32(&mut dec)? as usize];
+        dec.read_exact(&mut raw)?;
+        let path = String::from_utf8(raw).map_err(|_| invalid("entry path is not UTF-8"))?;
+        match tag {
+            TAG_DIR => {}
+            TAG_FILE => {
+                let size = read_u64(&mut dec)?;
+                let _mtime = read_u64(&mut dec)?;
+                if path == rel {
+                    if size > max_bytes {
+                        return Err(invalid("entry is larger than expected"));
+                    }
+                    let mut data = vec![0u8; size as usize];
+                    dec.read_exact(&mut data)?;
+                    return Ok(Some(data));
+                }
+                drain(&mut (&mut dec).take(size), &mut buf, &never, &mut |_| {})?;
+            }
+            _ => return Err(invalid("unknown entry tag")),
+        }
+    }
 }
 
 /// `write`: `None` = read only, `Some(overwrite)` = extract.
@@ -291,6 +386,8 @@ fn process_blob(
     parts: &[PathBuf],
     dest: Option<&Path>,
     write: Option<bool>,
+    filter: Option<&EntryFilter>,
+    skipped_out: &mut Vec<SkippedFile>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64),
 ) -> io::Result<ExtractStats> {
@@ -318,17 +415,37 @@ fn process_blob(
         let rel = String::from_utf8(raw).map_err(|_| invalid("entry path is not UTF-8"))?;
         validate_rel(&rel, root_kind)?;
         let target = dest.map(|d| join_rel(d, &rel));
+        let refused = filter.and_then(|f| f(&rel).err());
+        let mut note_skip = |reason: String, stats: &mut ExtractStats, is_file: bool| {
+            stats.filtered += u64::from(is_file);
+            if skipped_out.len() < MAX_LISTED_SKIPS {
+                skipped_out.push(SkippedFile { path: rel.clone(), reason });
+            }
+        };
 
         match tag {
-            TAG_DIR => {
-                if let (Some(t), Some(_)) = (&target, write) {
-                    fs::create_dir_all(t)?;
+            TAG_DIR => match refused {
+                Some(reason) => note_skip(reason, &mut stats, false),
+                None => {
+                    if let (Some(t), Some(_)) = (&target, write) {
+                        fs::create_dir_all(t)?;
+                    }
                 }
-            }
+            },
             TAG_FILE => {
                 let size = read_u64(&mut dec)?;
                 let mtime = read_u64(&mut dec)?;
                 let mut data = (&mut dec).take(size);
+                if let Some(reason) = refused {
+                    drain(&mut data, &mut buf, cancel, on_progress)?;
+                    if data.limit() != 0 {
+                        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated blob"));
+                    }
+                    note_skip(reason, &mut stats, true);
+                    stats.files += 1;
+                    stats.bytes += size;
+                    continue;
+                }
                 let exists = target.as_ref().is_some_and(|t| t.exists());
                 stats.existing += u64::from(exists);
                 match (&target, write) {
@@ -590,6 +707,51 @@ mod tests {
 
     fn extract(blob: &Path, dest: &Path) -> io::Result<u64> {
         extract_blob(&one(blob), dest, true, &AtomicBool::new(false), &mut |_| {}).map(|s| s.files)
+    }
+
+    #[test]
+    fn the_entry_filter_skips_refused_files_and_dirs_and_reports_why() {
+        let s = Scratch::new("filter");
+        s.file("src/settings.json", b"{}");
+        s.file("src/snippets/a.json", b"[]");
+        s.file("src/globalStorage/state.vscdb", &[9u8; 5000]);
+        s.file("src/lib/native.dll", b"MZ");
+        let blob = s.0.join("f.bin");
+        pack(&s.0.join("src"), &[], &blob).unwrap();
+
+        let dest = s.0.join("out");
+        let filter = |rel: &str| -> Result<(), String> {
+            if rel.starts_with("globalStorage") || rel.ends_with(".dll") || rel == "lib" { Err(format!("no: {rel}")) } else { Ok(()) }
+        };
+        let (stats, skipped) =
+            extract_blob_filtered(&one(&blob), &dest, true, &filter, &AtomicBool::new(false), &mut |_| {}).unwrap();
+
+        assert_eq!((stats.files, stats.filtered), (4, 2));
+        assert!(dest.join("settings.json").is_file() && dest.join("snippets/a.json").is_file());
+        assert!(!dest.join("globalStorage").exists() && !dest.join("lib").exists());
+        let mut why: Vec<_> = skipped.iter().map(|f| f.path.as_str()).collect();
+        why.sort();
+        assert_eq!(why, ["globalStorage", "globalStorage/state.vscdb", "lib", "lib/native.dll"]);
+        assert!(skipped.iter().all(|f| f.reason.starts_with("no: ")));
+        // The unfiltered path is untouched: same blob, everything extracted.
+        assert_eq!(extract(&blob, &s.0.join("all")).unwrap(), 4);
+        assert!(s.0.join("all/lib/native.dll").is_file());
+    }
+
+    #[test]
+    fn a_single_entry_can_be_read_without_extracting() {
+        let s = Scratch::new("entry");
+        s.file("src/a.txt", &[1u8; 70_000]);
+        s.file("src/extensions.json", br#"[{"identifier":{"id":"ms-python.python"}}]"#);
+        s.file("src/z/extensions.json", b"nested, not the root one");
+        let blob = s.0.join("e.bin");
+        pack(&s.0.join("src"), &[], &blob).unwrap();
+
+        let got = read_entry(&one(&blob), "extensions.json", 1 << 20).unwrap().unwrap();
+        assert_eq!(got, br#"[{"identifier":{"id":"ms-python.python"}}]"#);
+        assert_eq!(read_entry(&one(&blob), "nope.json", 1 << 20).unwrap(), None);
+        assert!(read_entry(&one(&blob), "a.txt", 100).is_err(), "size cap");
+        assert!(!s.0.join("out").exists());
     }
 
     fn verify(parts: &[PathBuf]) -> io::Result<ExtractStats> {

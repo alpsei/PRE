@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PRE – Post-Format Agent</title>
+<meta name="description" content="One verified bundle to pack your apps, configs and files, then restore everything automatically after a fresh Windows or Linux install.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314181f'/%3E%3Crect x='6' y='13' width='20' height='6' rx='3' fill='%231f4fd8'/%3E%3Crect x='6' y='13' width='11' height='6' rx='3' fill='%2323a26d'/%3E%3C/svg%3E">
+<style>
+:root{
+  --paper:#f7f8fa; --panel:#ffffff; --ink:#15191f; --mute:#566070; --line:#dde1e8;
+  --blue:#1f4fd8; --blue-soft:#e8eefc; --green:#17855a; --green-soft:#e3f3ec; --amber:#a35d00; --amber-soft:#fbefd9;
+  --sans:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  --display:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"Cascadia Mono",SFMono-Regular,Menlo,Consolas,monospace;
+  --gutter:clamp(16px,4vw,48px);
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){--paper:#101319;--panel:#171b23;--ink:#eef1f6;--mute:#9aa4b5;--line:#2a303b;--blue:#7b9bff;--blue-soft:#1b2540;--green:#4cc796;--green-soft:#15291f;--amber:#e3a84b;--amber-soft:#2d2412}
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 1.0625rem/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px;border-radius:4px}
+.wrap{max-width:1120px;margin:0 auto;padding:0 var(--gutter)}
+h1,h2,h3{font-family:var(--display);margin:0;line-height:1.08;letter-spacing:-.025em;text-wrap:balance}
+h1{font-size:clamp(2.5rem,6.4vw,4.75rem);font-weight:650;max-width:15ch}
+h2{font-size:clamp(1.75rem,3.6vw,2.5rem);font-weight:620;max-width:22ch}
+h3{font-size:1.25rem;font-weight:620;letter-spacing:-.015em}
+p{margin:0}
+code,.mono{font-family:var(--mono);font-size:.875em}
+section{padding:clamp(56px,9vw,112px) 0}
+.lede{color:var(--mute);max-width:56ch;text-wrap:pretty}
+
+/* nav */
+header.top{border-bottom:1px solid var(--line)}
+header.top .wrap{display:flex;align-items:center;justify-content:space-between;height:60px}
+.brand{font-family:var(--display);font-weight:700;letter-spacing:-.02em;text-decoration:none;display:flex;align-items:center;gap:10px}
+.brand i{display:block;width:26px;height:10px;border-radius:5px;background:linear-gradient(90deg,var(--green) 0 55%,var(--blue) 55% 100%)}
+nav a{margin-left:24px;color:var(--mute);text-decoration:none;font-size:.9375rem}
+nav a:hover{color:var(--ink)}
+@media(max-width:620px){nav a.hide-s{display:none}}
+
+/* hero */
+.hero{padding-top:clamp(48px,8vw,96px);padding-bottom:clamp(40px,6vw,72px)}
+.ver{display:inline-flex;gap:8px;align-items:center;font:500 .8125rem var(--mono);color:var(--mute);border:1px solid var(--line);border-radius:99px;padding:4px 12px;background:var(--panel);margin-bottom:28px}
+.ver b{width:7px;height:7px;border-radius:50%;background:var(--green)}
+.hero .lede{font-size:clamp(1.0625rem,1.6vw,1.25rem);margin-top:24px;max-width:46ch;color:var(--ink)}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:32px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:13px 22px;border-radius:8px;font-weight:600;text-decoration:none;border:1px solid var(--ink);font-size:1rem}
+.btn.primary{background:var(--ink);color:var(--paper)}
+.btn.primary:hover{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn.ghost{background:transparent}
+.btn.ghost:hover{background:var(--panel)}
+.note{font-size:.875rem;color:var(--mute);margin-top:14px}
+
+/* demo + gauge */
+.stage{margin-top:clamp(40px,6vw,64px);background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.stage-bar{display:flex;gap:7px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.stage-bar span{width:10px;height:10px;border-radius:50%;background:var(--line)}
+.video{position:relative;aspect-ratio:16/9;background:#0e1116}
+.video video,.video img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.video .missing{position:absolute;left:16px;bottom:16px;background:rgba(14,17,22,.82);color:#fff;font:.8125rem var(--mono);padding:6px 10px;border-radius:6px}
+.video .missing[hidden]{display:none}
+.gauge{padding:20px 20px 22px;border-top:1px solid var(--line)}
+.gauge-row{display:flex;justify-content:space-between;gap:16px;font-size:.875rem;color:var(--mute);margin-bottom:10px;flex-wrap:wrap}
+.gauge-row strong{color:var(--ink);font-weight:600}
+.track{position:relative;height:18px;border-radius:9px;background:var(--line);overflow:hidden}
+.fill{position:absolute;inset:0 auto 0 0;width:0;background:var(--blue);border-radius:9px}
+.check{position:absolute;inset:0 auto 0 0;width:0;background:var(--green);border-radius:9px}
+.tick{position:absolute;top:0;bottom:0;width:2px;background:var(--panel);z-index:2}
+.legend{display:flex;gap:20px;flex-wrap:wrap;margin-top:12px;font-size:.8125rem;color:var(--mute)}
+.legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:7px;background:var(--c)}
+@media(prefers-reduced-motion:no-preference){
+  .fill{animation:grow 2.2s cubic-bezier(.3,.7,.2,1) .4s forwards}
+  .check{animation:grow2 1.8s cubic-bezier(.3,.7,.2,1) 2.7s forwards}
+}
+@media(prefers-reduced-motion:reduce){.fill{width:100%}.check{width:100%}}
+@keyframes grow{to{width:100%}}
+@keyframes grow2{to{width:100%}}
+
+/* workflow */
+.steps{display:grid;grid-template-columns:repeat(3,1fr);margin-top:48px;border-top:1px solid var(--ink)}
+.step{padding:28px 28px 8px 0}
+.step+.step{padding-left:28px;border-left:1px solid var(--line)}
+.step .n{font:600 .875rem var(--mono);color:var(--blue)}
+.step h3{margin:14px 0 12px}
+.step p{color:var(--mute)}
+.step ul{margin:16px 0 0;padding:0;list-style:none;font-size:.9375rem}
+.step li{padding:7px 0;border-top:1px solid var(--line)}
+@media(max-width:820px){
+  .steps{grid-template-columns:1fr}
+  .step,.step+.step{padding:24px 0 12px;border-left:0}
+  .step+.step{border-top:1px solid var(--line)}
+}
+
+/* under the hood */
+.hood{background:var(--panel);border-block:1px solid var(--line)}
+.hood-grid{display:grid;grid-template-columns:1.1fr 1fr;gap:clamp(32px,6vw,80px);margin-top:48px;align-items:start}
+.facts{display:grid;gap:0;margin:0}
+.facts div{display:grid;grid-template-columns:150px 1fr;gap:16px;padding:18px 0;border-top:1px solid var(--line)}
+.facts div:last-child{border-bottom:1px solid var(--line)}
+.facts dt{font-weight:620;font-family:var(--display)}
+.facts dd{margin:0;color:var(--mute);font-size:.9688rem}
+.term{background:#12161d;color:#e6eaf2;border-radius:12px;padding:20px 22px;font:.8125rem/1.75 var(--mono);overflow-x:auto}
+.term .c{color:#7d8799}
+.term .f{color:#8fb0ff}
+.term .o{color:#6fd7a8}
+.term + table{margin-top:20px}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{text-align:left;padding:9px 0;border-top:1px solid var(--line);vertical-align:top}
+th{font:500 .8125rem var(--mono);color:var(--blue);width:44%;padding-right:12px}
+td{color:var(--mute)}
+@media(max-width:860px){.hood-grid{grid-template-columns:1fr}.facts div{grid-template-columns:1fr;gap:4px}}
+
+/* roadmap */
+.road{list-style:none;margin:48px 0 0;padding:0;border-top:1px solid var(--ink)}
+.road li{display:grid;grid-template-columns:150px 1fr;gap:24px;padding:24px 0;border-bottom:1px solid var(--line)}
+.tag{align-self:start;justify-self:start;font:500 .75rem var(--mono);padding:4px 10px;border-radius:99px}
+.tag.plan{background:var(--blue-soft);color:var(--blue)}
+.tag.wip{background:var(--amber-soft);color:var(--amber)}
+.road h3{font-size:1.125rem;margin-bottom:6px}
+.road p{color:var(--mute);max-width:62ch}
+@media(max-width:620px){.road li{grid-template-columns:1fr;gap:10px}}
+
+footer{border-top:1px solid var(--line);padding:36px 0 48px;color:var(--mute);font-size:.9375rem}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-between}
+footer a{text-underline-offset:3px}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#top"><i></i>PRE</a>
+    <nav>
+      <a href="#workflow" class="hide-s">Workflow</a>
+      <a href="#hood" class="hide-s">Under the hood</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="https://github.com/alpsei/PRE">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+<section class="hero">
+  <div class="wrap">
+    <div class="ver"><b></b>v0.2.0 · MIT · Rust + Tauri v2</div>
+    <h1>PRE, the Post-Format Agent</h1>
+    <p class="lede">One verified bundle to pack your apps, configs, and files — and restore everything automatically after a fresh Windows or Linux install.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/alpsei/PRE/releases/latest">Download latest release</a>
+      <a class="btn ghost" href="https://github.com/alpsei/PRE">View on GitHub</a>
+    </div>
+    <p class="note">Windows 10 / 11 (x64) today. Needs the WebView2 runtime, which is built into Windows 11.</p>
+
+    <div class="stage">
+      <div class="stage-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div class="video">
+        <img id="poster" src="screenshots/step3-build.png" alt="PRE step 3: building the bundle (sample data)">
+        <video id="demo" controls preload="metadata" playsinline poster="screenshots/step3-build.png" aria-label="PRE demo video">
+          <source src="demo.mp4" type="video/mp4">
+        </video>
+        <div class="missing" id="missing" hidden>demo.mp4 not added yet · showing sample-data screenshot</div>
+      </div>
+      <div class="gauge">
+        <div class="gauge-row"><span><strong>PRE_RECOVERY</strong> · 5.2 GiB bundle on a FAT32 stick (illustration)</span><span class="mono">3 parts · 2 GiB each</span></div>
+        <div class="track" aria-hidden="true">
+          <div class="fill"></div><div class="check"></div>
+          <div class="tick" style="left:38.4%"></div><div class="tick" style="left:76.9%"></div>
+        </div>
+        <div class="legend"><span style="--c:var(--blue)">compressed with zstd</span><span style="--c:var(--green)">re-read and checked with BLAKE3</span><span style="--c:var(--mute)">2 GiB split points</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="workflow">
+  <div class="wrap">
+    <h2>Three steps around one format</h2>
+    <p class="lede" style="margin-top:16px">PRE lives on a USB drive or second disk, so the bundle survives the wipe and nothing depends on a cloud account.</p>
+    <div class="steps">
+      <article class="step">
+        <div class="n">1 · Pack</div>
+        <h3>Choose what to keep</h3>
+        <p>Select winget and package apps, their configs, and custom folders. PRE writes them into a BLAKE3-verified bundle, split into FAT32-safe parts under 4 GB.</p>
+        <ul><li>Unselected big folders get an amber warning</li><li>Every chunk is re-read before the bundle is final</li></ul>
+      </article>
+      <article class="step">
+        <div class="n">2 · Format</div>
+        <h3>Wipe and reinstall</h3>
+        <p>Reinstall Windows or Linux cleanly, with no cloud dependencies. Optional answer files skip the language and account questions but never choose your disk.</p>
+        <ul><li>Partitioning always stays manual</li><li>Dual-boot EFI entries are snapshotted first</li></ul>
+      </article>
+      <article class="step">
+        <div class="n">3 · Restore</div>
+        <h3>Run PRE once</h3>
+        <p>On the fresh OS, PRE checks the bundle, puts files and configs back right away, then reinstalls your packages as soon as the network is up.</p>
+        <ul><li>Dry run first, changes nothing</li><li>Skip or retry any pending item</li></ul>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="hood" class="hood">
+  <div class="wrap">
+    <h2>Under the hood</h2>
+    <div class="hood-grid">
+      <dl class="facts">
+        <div><dt>Rust + Tauri v2</dt><dd>Registry scans, zstd compression, disk work and package installs all run in Rust. The TypeScript wizard only draws the UI.</dd></div>
+        <div><dt>BLAKE3 integrity</dt><dd>Each blob or part has a checksum. A gate verifies every chunk in parallel before any file, registry key or package command. The first damaged chunk is named and nothing is written.</dd></div>
+        <div><dt>FAT32 chunking</dt><dd>Blobs over 2 GiB are cut into <code>.part1</code>, <code>.part2</code>… so a FAT32 stick works without reformatting. The checksum still covers the whole blob.</dd></div>
+        <div><dt>Windows and Linux</dt><dd>Windows is the runtime today. A 78-app map already translates winget, apt, dnf, pacman and Flatpak, and registry or DPAPI-encrypted data is skipped and reported, never copied blindly.</dd></div>
+        <div><dt>CLI and GUI</dt><dd>The same engine runs as a four-step wizard or headless from the command line, including from an unattended first boot.</dd></div>
+      </dl>
+      <div>
+        <div class="term" role="img" aria-label="Command line example"><span class="c"># restore from the bundle next to PRE.exe</span>
+<span class="f">PRE</span> --auto-restore <span class="c">\</span>
+    --bundle E:\PRE_RECOVERY <span class="c">\</span>
+    --dry-run
+
+<span class="c"># exit codes</span>
+<span class="o">0</span> ok   <span class="o">1</span> finished with failures
+<span class="o">2</span> bad usage or bundle
+<span class="o">3</span> integrity gate failed (nothing written)
+<span class="o">130</span> cancelled</div>
+        <table>
+          <tr><th>--auto-restore</th><td>Restore from a bundle</td></tr>
+          <tr><th>--bundle &lt;dir&gt;</th><td>PRE_RECOVERY folder, legacy backup or manifest</td></tr>
+          <tr><th>--target-user &lt;name&gt;</th><td>Whose home gets the files (required on Linux)</td></tr>
+          <tr><th>--dry-run</th><td>Verify and report only</td></tr>
+          <tr><th>--headless / --window</th><td>Force no window or a window</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="roadmap">
+  <div class="wrap">
+    <h2>Roadmap: v0.2.0 and next</h2>
+    <p class="lede" style="margin-top:16px">What is not done yet, stated plainly. Priorities can change; the issue tracker is where they get decided.</p>
+    <ol class="road">
+      <li><span class="tag plan">Planned</span><div><h3>Microsoft Store and custom app ID fallback</h3><p>When winget has no match, map the app to another ID by hand, such as <code>Notion.Notion</code>, or to a Microsoft Store package, so fewer apps end up on the manual list.</p></div></li>
+      <li><span class="tag plan">Planned</span><div><h3>Clearer DPAPI and session re-login notices</h3><p>Browser cookies and saved logins are encrypted with the Windows user key and cannot move to a new install. PRE will say which apps need a fresh sign-in instead of leaving you to find out.</p></div></li>
+      <li><span class="tag wip">In progress</span><div><h3>Expanded Linux package manager support</h3><p>The cross-OS map exists. Still to come: a native Linux build of PRE, a Linux boot guard, and wider coverage beyond apt, dnf, pacman and Flatpak.</p></div></li>
+    </ol>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT License · by <a href="https://github.com/alpsei">alpsei</a></span>
+    <span><a href="https://github.com/alpsei/PRE/issues">Send feedback on GitHub Issues</a> · <a href="https://github.com/alpsei/PRE">Source</a></span>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var v=document.getElementById('demo'),p=document.getElementById('poster'),m=document.getElementById('missing');
+  var s=v.querySelector('source');
+  function fallback(){v.style.display='none';p.style.display='block';m.hidden=false}
+  function ok(){p.style.display='none';m.hidden=true}
+  s.addEventListener('error',fallback);
+  v.addEventListener('loadedmetadata',ok);
+  v.addEventListener('error',fallback);
+})();
+</script>
+</body>
+</html>

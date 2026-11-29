@@ -258,6 +258,9 @@ pub const RULES: &[AppRule] = &[
     },
     // Reinstall-only: no profile worth backing up.
     AppRule { winget_id: "7zip.7zip", names: &[Prefix("7-Zip")], paths: &[] },
+    // "Notion" (older installers) or "Notion 7.x". Not a bare "Notion" prefix: that would also match
+    // "Notion Calendar", which is a different package.
+    AppRule { winget_id: "Notion.Notion", names: &[Exact("Notion"), Prefix("Notion 7")], paths: &[] },
 ];
 
 #[cfg(test)]
@@ -266,6 +269,13 @@ mod tests {
 
     fn id(name: &str) -> Option<&'static str> {
         find_rule(name).map(|r| r.winget_id)
+    }
+
+    #[test]
+    fn notion_resolves_but_notion_calendar_does_not() {
+        assert_eq!(id("Notion"), Some("Notion.Notion"));
+        assert_eq!(id("Notion 7.2.0"), Some("Notion.Notion"));
+        assert_eq!(id("Notion Calendar"), None);
     }
 
     #[test]

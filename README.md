@@ -281,5 +281,11 @@ The unit tests never touch the registry, the EFI partition, winget or the networ
 - Some installers may still show a UAC prompt even when silent; Windows 10 may need the WebView2 runtime.
 
 ---
+## Support
+
+If you find this project helpful, you can support its open-source development:
+
+[![Support on Kreosus](https://img.shields.io/badge/Kreosus-Support_Me-E91E63?style=for-the-badge)](https://kreosus.com/alpsei)
 
 <sub>A clickable component map is in [`docs/map.html`](docs/map.html).</sub>
+

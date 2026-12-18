@@ -72,11 +72,17 @@ struct MockInstaller {
     /// id -> how many attempts still fail.
     failures: RefCell<HashMap<String, u32>>,
     batches: RefCell<Vec<(Pm, Vec<String>)>>,
+    /// `<pm>:<id>` that no source has (NotFound).
+    missing: RefCell<Vec<String>>,
 }
 
 impl MockInstaller {
     fn new(log: &Log) -> Self {
-        MockInstaller { log: log.clone(), apt_batch: 2, failures: RefCell::default(), batches: RefCell::default() }
+        MockInstaller { log: log.clone(), apt_batch: 2, failures: RefCell::default(), batches: RefCell::default(), missing: RefCell::default() }
+    }
+    fn missing(self, pm_id: &str) -> Self {
+        self.missing.borrow_mut().push(pm_id.into());
+        self
     }
     fn failing(self, id: &str, times: u32) -> Self {
         self.failures.borrow_mut().insert(id.into(), times);
@@ -100,6 +106,9 @@ impl Installer for MockInstaller {
         ids.iter()
             .map(|id| {
                 self.log.borrow_mut().push(format!("install:{id}"));
+                if self.missing.borrow().contains(&format!("{pm:?}:{id}")) {
+                    return (InstallStatus::NotFound, "no package found".to_string());
+                }
                 match failures.get_mut(id) {
                     Some(n) if *n > 0 => {
                         *n -= 1;
@@ -199,6 +208,8 @@ struct Spec {
     registry: bool,
     /// No `vscode_extensions` in the manifest; the ids are only in an `extensions.json` inside a blob.
     ext_in_blob: bool,
+    /// Apps for the fallback chain: scoop-only, winget with a scoop fallback, portable, hopeless.
+    fallbacks: bool,
 }
 
 struct Fx {
@@ -274,6 +285,7 @@ fn build(spec: Spec) -> Fx {
         blob_file: blob.map(Into::into),
         excludes: vec![],
         stats,
+        source: Default::default(),
     };
     let mut apps = vec![
         app(Some("Microsoft.VisualStudioCode"), "VS Code", Some(r"%APPDATA%\Code\User"), Some("app_code.bin"), pack("code", "app_code.bin")),
@@ -283,6 +295,23 @@ fn build(spec: Spec) -> Fx {
         app(Some("7zip.7zip"), "7-Zip", None, None, BlobSummary::default()),
         app(None, "Some Tool", None, None, BlobSummary::default()),
     ];
+    if spec.fallbacks {
+        use crate::manifest::AppSource;
+        use crate::pkgsource::InstallSource;
+        let with = |mut a: ManifestApp, s: AppSource| {
+            a.source = s;
+            a
+        };
+        let none = || BlobSummary::default();
+        apps.push(with(app(None, "Scoop Only", None, None, none()), AppSource { scoop_id: Some("extras/scooponly".into()), ..Default::default() }));
+        apps.push(with(app(Some("Gone.Winget"), "Gone From Winget", None, None, none()), AppSource { scoop_id: Some("gone".into()), choco_id: Some("gone".into()), ..Default::default() }));
+        apps.push(with(
+            app(None, "My Portable", None, None, none()),
+            AppSource { install_source: Some(InstallSource::Portable), portable_path: Some(r"D:\Tools\MyPortable".into()), ..Default::default() },
+        ));
+        apps.push(with(app(None, "Flaky", None, None, none()), AppSource { scoop_id: Some("flaky".into()), ..Default::default() }));
+        apps.push(with(app(None, "Nowhere", None, None, none()), AppSource { scoop_id: Some("nowhere".into()), choco_id: Some("nowhere".into()), ..Default::default() }));
+    }
     if spec.ext_in_blob {
         apps.push(app(None, "VS Code extensions", Some(r"%USERPROFILE%\.vscode\extensions"), Some("app_ext.bin"), pack("vscode-ext", "app_ext.bin")));
     }
@@ -461,6 +490,51 @@ fn same_os_windows_restores_files_in_track_a_and_installs_in_track_b() {
     // ... and no install was started before Track A finished its file work.
     let last_a = events.iter().rposition(|e| e.track == Track::A).unwrap();
     assert!(last_a < first_b);
+}
+
+#[test]
+fn packages_fall_back_from_winget_to_scoop_to_chocolatey_and_the_rest_go_to_the_manual_list() {
+    let fx = build(Spec { fallbacks: true, ..Default::default() });
+    let mut w = World::new();
+    w.installer = MockInstaller::new(&w.log).failing("flaky", 99).missing("Winget:Gone.Winget").missing("Scoop:gone").missing("Scoop:nowhere").missing("Choco:nowhere");
+    let (result, _) = run_with(&w, &options(&fx, TargetEnv::windows()));
+    let report = result.unwrap();
+
+    let log = w.installs();
+    // Scoop-only app goes straight to scoop; the winget miss walks the chain and stops at chocolatey.
+    assert!(log.contains(&"extras/scooponly".to_string()));
+    let gone: Vec<&String> = log.iter().filter(|l| l.as_str() == "Gone.Winget" || l.as_str() == "gone").collect();
+    assert_eq!(gone, ["Gone.Winget", "gone", "gone"]);
+    let by = |name: &str| report.packages.iter().find(|p| p.label.starts_with(name)).unwrap_or_else(|| panic!("{name} missing in {:#?}", report.packages));
+    assert_eq!(by("Gone From Winget").status, Status::Done);
+    assert!(by("Gone From Winget").detail.contains("winget: not found") && by("Gone From Winget").detail.contains("chocolatey: installed"), "{}", by("Gone From Winget").detail);
+
+    // A portable app is not installed at all and not "manual".
+    assert_eq!(by("My Portable").status, Status::Done);
+    assert!(!log.iter().any(|l| l.contains("MyPortable")));
+
+    // A real failure retries the whole chain: three attempts in all (the first one included).
+    assert_eq!(log.iter().filter(|l| l.as_str() == "flaky").count(), 3);
+    assert_eq!((by("Flaky").status, by("Flaky").attempts), (Status::Failed, 3));
+    assert_eq!(by("Nowhere").attempts, 1);
+
+    // Nobody has "Nowhere": no retries (NotFound), and it is on the manual list with the reason.
+    assert_eq!(log.iter().filter(|l| l.as_str() == "nowhere").count(), 2); // scoop + choco, once each
+    assert_eq!(by("Nowhere").status, Status::Failed);
+    let names: Vec<&str> = report.manual.iter().map(|m| m.name.as_str()).collect();
+    assert!(names.contains(&"Nowhere") && names.contains(&"Some Tool") && names.contains(&"Flaky"), "{names:?}");
+    assert!(!names.contains(&"My Portable") && !names.contains(&"Gone From Winget") && !names.contains(&"Scoop Only"));
+    assert!(report.manual.iter().find(|m| m.name == "Nowhere").unwrap().reason.contains("not found"));
+}
+
+#[test]
+fn scoop_and_chocolatey_ids_are_not_translated_to_linux_and_end_up_on_the_manual_list() {
+    let fx = build(Spec { fallbacks: true, ..Default::default() });
+    let w = World::new();
+    let report = run_with(&w, &options(&fx, linux_env())).0.unwrap();
+    assert!(report.manual.iter().any(|m| m.name == "Scoop Only" && m.reason.contains("Windows package manager")), "{:#?}", report.manual);
+    assert!(report.manual.iter().any(|m| m.name == "My Portable"));
+    assert!(!w.installs().iter().any(|i| i.contains("scooponly")));
 }
 
 #[test]

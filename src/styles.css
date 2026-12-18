@@ -261,3 +261,12 @@ code, pre, .mono { font-family: var(--font-code); font-size: 0.867rem; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }
+
+/* Install-source tag and the extra source controls of an app (ADL-0015). */
+.row-title .pill { margin-left: 6px; vertical-align: 1px; font-size: 0.733rem; }
+.row-source { display: grid; gap: 6px; margin-top: 8px; max-width: 56ch; }
+.row-check { display: flex; gap: 6px; align-items: baseline; font-size: 0.867rem; color: var(--muted); overflow-wrap: anywhere; }
+.row-input { font: inherit; font-size: 0.867rem; padding: 5px 8px; border: 1px solid var(--hairline); border-radius: 6px; background: #fff; color: inherit; min-width: 0; }
+.row-input:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+.manual-list { margin-top: 12px; }
+.manual-list .items { margin-top: 8px; }

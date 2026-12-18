@@ -98,7 +98,7 @@ pub fn install_command(pm: Pm, ids: &[String]) -> Option<(&'static str, Vec<Stri
         Pm::Dnf => ("dnf", &["install", "-y"]),
         Pm::Pacman => ("pacman", &["-S", "--noconfirm", "--needed"]),
         Pm::Flatpak => ("flatpak", &["install", "-y", "--noninteractive", "flathub"]),
-        Pm::Winget => return None,
+        Pm::Winget | Pm::Scoop | Pm::Choco => return None,
     };
     let mut args: Vec<String> = head.iter().map(|s| s.to_string()).collect();
     args.extend(ids.iter().cloned());

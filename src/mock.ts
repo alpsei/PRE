@@ -54,10 +54,15 @@ const app = (name: string, winget: string | null, publisher: string, templates: 
   hive: "HKLM",
   registry_key: name,
   winget_id: winget,
+  install_source: winget ? "winget" : "manual",
+  scoop_id: null,
+  choco_id: null,
   profile_paths: templates.map((template) => ({ template, resolved: template.replace("%APPDATA%", "C:\\Users\\you\\AppData\\Roaming"), exists: true, excludes: ["Cache", "logs"] })),
 });
 
 const APPS: InstalledApp[] = [
+  { ...app("Everything 1.4.1", null, "voidtools", []), install_source: "scoop", scoop_id: "extras/everything", choco_id: "everything" },
+  { ...app("PortableCalc", null, "Some Dev", []), install_location: String.raw`D:\Tools\PortableCalc` },
   app("Visual Studio Code", "Microsoft.VisualStudioCode", "Microsoft", [String.raw`%APPDATA%\Code\User`], "1.95.0"),
   app("Git", "Git.Git", "The Git Development Community", [String.raw`%USERPROFILE%\.gitconfig`], "2.47.0"),
   app("Google Chrome", "Google.Chrome", "Google", [String.raw`%LOCALAPPDATA%\Google\Chrome\User Data`], "130.0"),
@@ -349,6 +354,7 @@ async function restore(dry: boolean): Promise<PipelineReport> {
     boot: { result: "recovered" },
     packages: packages.map((p) => done(p)),
     extensions: exts.map((x) => done(x)),
+    manual: dry ? [] : [{ name: "Obscure Tool", hint: "Choco obscure-tool", reason: "winget: not found; scoop: not found; chocolatey: Chocolatey is not installed on this system" }],
     warnings: [],
   };
 }

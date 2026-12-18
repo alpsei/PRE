@@ -1,6 +1,7 @@
 // Step 4: restore. Opens by itself when PRE was started with --auto-restore. Track A (offline) and
 // Track B (online) run side by side and stream telemetry; Track B items can be skipped or retried.
 import { button, el, formatBytes, formatEta, formatRate, toggle } from "./dom";
+import { manualList } from "./manual";
 import { cancelJob, controlItem, detectBackups, onRestoreTelemetry, readRescueScript, startAutoRestore } from "./ipc";
 import { state, STEP } from "./state";
 import type { BackupSummary, ItemState, PipelineReport, RescueInfo, Stage, TelemetryEvent } from "./types";
@@ -82,6 +83,8 @@ export function createStep4(ctx: Ctx): Step {
   let backups: BackupSummary[] = [];
   let chosen: string | null = null;
   let dryRun = false;
+  /** Let the fallback chain install Scoop when it is missing (off unless ticked). */
+  let installScoop = false;
   let running = false;
   const rows = new Map<string, Row>();
   let networkLine: { text: string; online: boolean } | null = null;
@@ -153,7 +156,20 @@ export function createStep4(ctx: Ctx): Step {
     const input = box.querySelector<HTMLInputElement>("input")!;
     input.disabled = locked;
     input.setAttribute("aria-label", "Simulate restore (dry run)");
-    dryHost.replaceChildren(box);
+    const scoopBox = el("div", "dryrun");
+    const scoopText = el("div");
+    scoopText.append(
+      el("strong", "", "Allow Scoop as a fallback"),
+      el("div", "hint", "Apps winget does not have are tried with Scoop next, then Chocolatey (only if it is already installed). Scoop is not on a fresh Windows: turn this on to let PRE download and install it from get.scoop.sh."),
+    );
+    scoopBox.append(scoopText, toggle(installScoop ? "On" : "Off", installScoop, (on) => {
+      installScoop = on;
+      paintDry();
+    }));
+    const scoopInput = scoopBox.querySelector<HTMLInputElement>("input")!;
+    scoopInput.disabled = running;
+    scoopInput.setAttribute("aria-label", "Allow PRE to install Scoop");
+    dryHost.replaceChildren(box, scoopBox);
   }
 
   async function loadBackups() {
@@ -349,7 +365,7 @@ export function createStep4(ctx: Ctx): Step {
     paintDry();
     paintSource();
     try {
-      const report = await startAutoRestore({ dry_run: dryRun, bundle: chosen, target_user: state.launch.target_user });
+      const report = await startAutoRestore({ dry_run: dryRun, bundle: chosen, target_user: state.launch.target_user, install_scoop: installScoop });
       done(report);
     } catch (err) {
       stopped(String(err));
@@ -392,6 +408,7 @@ export function createStep4(ctx: Ctx): Step {
     for (const f of failed) box.append(el("p", "small", `${f.label}: ${f.detail}`));
     for (const w of r.warnings) box.append(el("p", "hint small", w));
     outcome.replaceChildren(box);
+    if (r.manual?.length) outcome.append(manualList(r));
     ctx.markDone(STEP.restore);
   }
 

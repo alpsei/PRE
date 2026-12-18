@@ -31,6 +31,7 @@ use crate::migrate::paths::{self, CrossOs, LinuxFlavor, Os, WindowsEnv};
 use crate::models::{InstallStatus, SkippedFile};
 use crate::recovery::{bundle, integrity};
 use crate::registry::{self, RegistryEntry, RegistryOps};
+use crate::pkgsource::{self, InstallSpec, ManualItem};
 use crate::restore::{self, Installer};
 
 /// How often the offline poller probes the network.
@@ -411,6 +412,8 @@ pub struct PipelineReport {
     pub boot: BootOutcome,
     pub packages: Vec<Outcome>,
     pub extensions: Vec<Outcome>,
+    /// Apps that could not be installed automatically (nothing known, or every source failed).
+    pub manual: Vec<ManualItem>,
     pub warnings: Vec<String>,
 }
 
@@ -455,6 +458,7 @@ pub fn run(
         boot: BootOutcome::NotInBundle,
         packages: Vec::new(),
         extensions: Vec::new(),
+        manual: Vec::new(),
         warnings,
     };
 
@@ -468,6 +472,7 @@ pub fn run(
     let extensions = plan_extensions(dir, &manifest, &mut report.warnings);
     report.packages.append(&mut skipped_pkgs);
     track_b(&jobs, &extensions, opts, deps, cancel, &mut tel, &mut report)?;
+    report.manual = manual_items(&report.packages);
 
     tel.begin(Track::B, Stage::Finished, 0, 0);
     tel.event(ItemState::Done, None, Some(if report.has_failures() { "finished with problems" } else { "finished" }), None);
@@ -966,10 +971,34 @@ struct PkgJob {
     pm: Pm,
     id: String,
     vscode: bool,
+    /// Windows to Windows: the whole fallback chain (winget, scoop, chocolatey, direct download).
+    spec: Option<InstallSpec>,
 }
 
 fn pkg_label(name: &str, pm: Pm, id: &str) -> String {
     format!("{name} ({pm:?} {id})")
+}
+
+fn job_label(job: &PkgJob) -> String {
+    match &job.spec {
+        Some(spec) if spec.steps().is_empty() => format!("{} (Direct download)", job.name),
+        _ => pkg_label(&job.name, job.pm, &job.id),
+    }
+}
+
+/// Everything that needs a person: failed or skipped packages, with the reason that was recorded.
+fn manual_items(packages: &[Outcome]) -> Vec<ManualItem> {
+    packages
+        .iter()
+        .filter(|o| matches!(o.status, Status::Failed | Status::Skipped))
+        .map(|o| {
+            let (name, hint) = match o.label.split_once(" (") {
+                Some((n, rest)) => (n.to_string(), rest.trim_end_matches(')').to_string()),
+                None => (o.label.clone(), String::new()),
+            };
+            ManualItem { name, reason: o.detail.clone(), hint }
+        })
+        .collect()
 }
 
 fn skipped_outcome(label: String, detail: String) -> Outcome {
@@ -981,19 +1010,37 @@ fn skipped_outcome(label: String, detail: String) -> Outcome {
 fn plan_packages(m: &BackupManifest, from: Os, opts: &PipelineOptions, warnings: &mut Vec<String>) -> (Vec<PkgJob>, Vec<Outcome>) {
     let (mut jobs, mut skipped): (Vec<PkgJob>, Vec<Outcome>) = (Vec::new(), Vec::new());
     // One entry per id, however many profile paths the app had.
-    let mut apps: Vec<(String, Vec<String>)> = Vec::new();
+    let mut apps: Vec<(String, Vec<String>, InstallSpec)> = Vec::new();
     for app in &m.apps {
-        match &app.id {
-            None => {
-                if !skipped.iter().any(|o| o.label == app.name) {
-                    skipped.push(skipped_outcome(app.name.clone(), "no package id was recorded; install it manually".into()));
-                }
+        if app.is_portable() {
+            let label = format!("{} (portable)", app.name);
+            if !skipped.iter().any(|o| o.label == label) {
+                let same_os = from == opts.target.os;
+                skipped.push(Outcome {
+                    label,
+                    status: if same_os { Status::Done } else { Status::Skipped },
+                    detail: if same_os {
+                        "portable app: its folder came back with the files, nothing to install".into()
+                    } else {
+                        "portable Windows app: it does not run on this system".into()
+                    },
+                    attempts: 0,
+                });
             }
-            Some(id) => match apps.iter_mut().find(|(i, _)| i.eq_ignore_ascii_case(id)) {
-                Some((_, names)) if !names.contains(&app.name) => names.push(app.name.clone()),
-                Some(_) => {}
-                None => apps.push((id.clone(), vec![app.name.clone()])),
-            },
+            continue;
+        }
+        let spec = app.spec();
+        if !spec.has_any() {
+            if !skipped.iter().any(|o| o.label == app.name) {
+                skipped.push(skipped_outcome(app.name.clone(), "no package id was recorded; install it manually".into()));
+            }
+            continue;
+        }
+        let key = spec.display_id(&app.name);
+        match apps.iter_mut().find(|(i, _, _)| i.eq_ignore_ascii_case(&key)) {
+            Some((_, names, _)) if !names.contains(&app.name) => names.push(app.name.clone()),
+            Some(_) => {}
+            None => apps.push((key, vec![app.name.clone()], spec)),
         }
     }
     if apps.is_empty() {
@@ -1006,18 +1053,25 @@ fn plan_packages(m: &BackupManifest, from: Os, opts: &PipelineOptions, warnings:
         warnings.extend(w);
         map
     });
-    for (id, names) in apps {
+    for (id, names, spec) in apps {
         let name = names.join(", ");
         let vscode = id.eq_ignore_ascii_case(VSCODE_WINGET_ID);
         match (from, env.os) {
             (Os::Windows, Os::Windows) => {
-                if restore::is_valid_winget_id(&id) {
-                    jobs.push(PkgJob { name, pm: Pm::Winget, id, vscode });
+                let steps = spec.steps();
+                if steps.is_empty() && spec.direct.is_none() {
+                    skipped.push(skipped_outcome(pkg_label(&name, Pm::Winget, &id), "not a valid package id".into()));
                 } else {
-                    skipped.push(skipped_outcome(pkg_label(&name, Pm::Winget, &id), "not a valid winget id".into()));
+                    let (pm, jid) = steps.first().cloned().unwrap_or((Pm::Winget, id.clone()));
+                    jobs.push(PkgJob { name, pm, id: jid, vscode, spec: Some(spec) });
                 }
             }
             (Os::Windows, Os::Linux) => {
+                // Scoop and Chocolatey packages only exist on Windows; only a winget id can be translated.
+                let Some(id) = spec.winget.clone() else {
+                    skipped.push(skipped_outcome(name, "only a Windows package manager knew this app; install it manually".into()));
+                    continue;
+                };
                 let Some(native) = env.linux_pm else {
                     skipped.push(skipped_outcome(pkg_label(&name, Pm::Winget, &id), "this distribution's package manager could not be detected".into()));
                     continue;
@@ -1026,7 +1080,7 @@ fn plan_packages(m: &BackupManifest, from: Os, opts: &PipelineOptions, warnings:
                 match (mapping.class, mapping.install) {
                     (Class::ExactMatch, Some(install)) => {
                         if !jobs.iter().any(|j| j.pm == install.pm && j.id == install.id) {
-                            jobs.push(PkgJob { name, pm: install.pm, id: install.id, vscode });
+                            jobs.push(PkgJob { name, pm: install.pm, id: install.id, vscode, spec: None });
                         }
                     }
                     _ => {
@@ -1117,7 +1171,7 @@ fn ensure_online(opts: &PipelineOptions, deps: &Deps<'_>, cancel: &AtomicBool, t
 
 fn install_state(s: InstallStatus) -> (Status, ItemState) {
     match s {
-        InstallStatus::Installed | InstallStatus::AlreadyInstalled | InstallStatus::RebootRequired => (Status::Done, ItemState::Done),
+        InstallStatus::Installed | InstallStatus::AlreadyInstalled | InstallStatus::RebootRequired | InstallStatus::Portable => (Status::Done, ItemState::Done),
         InstallStatus::Planned => (Status::Planned, ItemState::Planned),
         InstallStatus::Skipped => (Status::Skipped, ItemState::Skipped),
         InstallStatus::NotFound | InstallStatus::Failed => (Status::Failed, ItemState::Failed),
@@ -1191,7 +1245,7 @@ fn track_b(
     if opts.dry_run {
         tel.begin(Track::B, Stage::Packages, total, 0);
         for job in jobs {
-            let label = pkg_label(&job.name, job.pm, &job.id);
+            let label = job_label(job);
             tel.finish_item(ItemState::Planned, &label, None);
             report.packages.push(Outcome { label, status: Status::Planned, detail: "would be installed once the network is up".into(), attempts: 0 });
         }
@@ -1206,7 +1260,7 @@ fn track_b(
     // The whole to-do list is announced first, so a UI can show it (and offer Skip) while offline.
     for job in jobs {
         tel.stage = Stage::Packages;
-        tel.event(ItemState::Planned, Some(&pkg_label(&job.name, job.pm, &job.id)), None, None);
+        tel.event(ItemState::Planned, Some(&job_label(job)), None, None);
     }
     for id in &extensions.ids {
         tel.stage = Stage::Extensions;
@@ -1218,20 +1272,59 @@ fn track_b(
 
     tel.begin(Track::B, Stage::Packages, total, 0);
     let mut vscode_ok: Option<bool> = None;
+
+    // Windows to Windows: each app runs its own chain, winget first, then scoop, chocolatey and a
+    // recorded direct download. A package that exists nowhere is "not found" at once (no retries);
+    // a real failure retries the whole chain.
+    for job in jobs.iter().filter(|j| j.spec.is_some()) {
+        check_cancel(cancel)?;
+        let label = job_label(job);
+        if deps.controls.is_skipped(&label) {
+            tel.finish_item(ItemState::Skipped, &label, Some("skipped by you"));
+            report.packages.push(skipped_outcome(label, "skipped by you".into()));
+            continue;
+        }
+        ensure_online(opts, deps, cancel, tel)?;
+        tel.event(ItemState::Started, Some(&label), None, None);
+        let spec = job.spec.as_ref().expect("filtered on spec");
+        let steps = spec.steps();
+        let first = match steps.first() {
+            Some((pm, id)) => deps.installer.install_batch(*pm, std::slice::from_ref(id)).pop().unwrap_or((InstallStatus::Failed, "the installer returned no result".into())),
+            None => (InstallStatus::NotFound, String::new()),
+        };
+        let chained = pkgsource::continue_chain(deps.installer, spec, steps.len().min(1), first);
+        let (outcome, ok) = settle(
+            &label,
+            (chained.status, chained.detail),
+            || {
+                let c = pkgsource::run_chain(deps.installer, spec);
+                (c.status, c.detail)
+            },
+            opts,
+            deps,
+            cancel,
+            tel,
+        )?;
+        if job.vscode {
+            vscode_ok = Some(ok);
+        }
+        report.packages.push(outcome);
+    }
+
     let mut pms: Vec<Pm> = Vec::new();
-    for j in jobs {
+    for j in jobs.iter().filter(|j| j.spec.is_none()) {
         if !pms.contains(&j.pm) {
             pms.push(j.pm);
         }
     }
     for pm in pms {
-        let group: Vec<&PkgJob> = jobs.iter().filter(|j| j.pm == pm).collect();
+        let group: Vec<&PkgJob> = jobs.iter().filter(|j| j.spec.is_none() && j.pm == pm).collect();
         for batch in group.chunks(deps.installer.max_batch(pm).max(1)) {
             check_cancel(cancel)?;
             // Items the user skipped while they were waiting are reported, not installed.
             let mut live: Vec<&PkgJob> = Vec::new();
             for job in batch {
-                let label = pkg_label(&job.name, job.pm, &job.id);
+                let label = job_label(job);
                 if deps.controls.is_skipped(&label) {
                     tel.finish_item(ItemState::Skipped, &label, Some("skipped by you"));
                     report.packages.push(skipped_outcome(label, "skipped by you".into()));
@@ -1249,7 +1342,7 @@ fn track_b(
             let mut results = deps.installer.install_batch(pm, &ids).into_iter();
             for job in live {
                 let first = results.next().unwrap_or((InstallStatus::Failed, "the installer returned no result".into()));
-                let label = pkg_label(&job.name, job.pm, &job.id);
+                let label = job_label(job);
                 let single = [job.id.clone()];
                 let (outcome, ok) = settle(
                     &label,

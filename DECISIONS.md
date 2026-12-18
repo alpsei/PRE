@@ -1,5 +1,12 @@
 # Decisions (short index; full text in docs/memory-bank/decisionLog.md)
 
+## 2026-12-18 Install fallback chain (ADL-0015)
+- Decision: winget -> scoop -> chocolatey -> recorded direct download; first success wins, every attempt is reported; NotFound is never retried.
+- Decision: new optional manifest fields (`install_source`, `scoop_id`, `choco_id`, `direct_url`, `silent_args`, `portable_path`); manifest stays 2.0 and old ones read unchanged.
+- Decision: Scoop is installed only with the person's opt-in; Chocolatey only if already present; portable apps ride the existing zstd custom-path flow.
+- Why: apps outside winget were only names on a list; now they are installed, packed, or listed under "Needs manual installation".
+- Note: moved on without understanding (quiz skipped by the user on 2026-12-18; two of three answers were off: env-var passing is for injection safety, scoop ids are not translated to Linux).
+
 ## 2026-11-28 Step 6: wizard UI (ADL-0014)
 - Decision: four-step wizard replaces the tabs; `--auto-restore` opens the window on Windows (`--headless` opts out), Linux stays headless (`--window` opts in).
 - Why: a visible restore on first logon without a console; the Linux root service has no desktop and its script stays valid.

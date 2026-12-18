@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::models::SkippedFile;
+use crate::pkgsource::{Direct, InstallSource, InstallSpec};
 
 pub const MANIFEST_FILE: &str = "backup_manifest.json";
 /// Written when every blob is a single file (readable by any agent).
@@ -83,6 +84,47 @@ pub struct ManifestApp {
     pub excludes: Vec<String>,
     #[serde(flatten)]
     pub stats: BlobSummary,
+    /// Fallback install sources (ADL-0015); absent in older manifests.
+    #[serde(flatten)]
+    pub source: AppSource,
+}
+
+/// How an app is reinstalled when winget is not enough. Every field is optional, so manifests
+/// without them (all earlier versions) read exactly as before.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSource {
+    /// The source chosen at backup time (the tag shown in the scan list).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_source: Option<InstallSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoop_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choco_id: Option<String>,
+    /// `https://` link to a `.exe` / `.msi` installer, tried after the package managers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_url: Option<String>,
+    /// Silent switches for `direct_url`, e.g. `/S` or `/VERYSILENT /NORESTART`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silent_args: Option<String>,
+    /// A portable app: this folder is packed in the bundle (as a custom path) and nothing is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable_path: Option<String>,
+}
+
+impl ManifestApp {
+    /// The install chain this entry describes.
+    pub fn spec(&self) -> InstallSpec {
+        InstallSpec {
+            winget: self.id.clone(),
+            scoop: self.source.scoop_id.clone(),
+            choco: self.source.choco_id.clone(),
+            direct: self.source.direct_url.clone().map(|url| Direct { url, silent_args: self.source.silent_args.clone() }),
+        }
+    }
+
+    pub fn is_portable(&self) -> bool {
+        self.source.install_source == Some(InstallSource::Portable) && self.source.portable_path.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,6 +237,7 @@ mod tests {
             os: "Windows".into(),
             user_profile: Some(r"C:\Users\x".into()),
             apps: vec![ManifestApp {
+                source: AppSource::default(),
                 id: Some("Microsoft.VisualStudioCode".into()),
                 name: "VS Code".into(),
                 version: None,
@@ -262,5 +305,23 @@ mod tests {
         let back: BackupManifest = serde_json::from_str(&old).unwrap();
         assert!(back.custom_paths[0].stats.blob_parts.is_empty());
         assert!(!back.uses_split_blobs());
+    }
+
+    #[test]
+    fn install_sources_are_optional_and_round_trip() {
+        // A manifest written before ADL-0015 has none of the fields and reads as "winget id or manual".
+        let old = r#"{"id":"Git.Git","name":"Git","version":null,"config_path":null,"blob_file":null}"#;
+        let app: ManifestApp = serde_json::from_str(old).unwrap();
+        assert_eq!(app.source, AppSource::default());
+        assert_eq!(app.spec().primary(), InstallSource::Winget);
+        let text = serde_json::to_string(&app).unwrap();
+        assert!(!text.contains("scoop_id") && !text.contains("install_source"), "{text}");
+
+        let new = r#"{"id":null,"name":"Tool","config_path":null,"blob_file":null,"install_source":"scoop","scoop_id":"extras/tool","direct_url":"https://a.example/t.exe","silent_args":"/S"}"#;
+        let app: ManifestApp = serde_json::from_str(new).unwrap();
+        assert_eq!(app.spec().steps(), [(crate::migrate::packages::Pm::Scoop, "extras/tool".to_string())]);
+        assert_eq!(app.spec().direct.unwrap().silent_args.as_deref(), Some("/S"));
+        let portable = ManifestApp { source: AppSource { install_source: Some(InstallSource::Portable), portable_path: Some("D:\\T".into()), ..Default::default() }, ..app };
+        assert!(portable.is_portable());
     }
 }

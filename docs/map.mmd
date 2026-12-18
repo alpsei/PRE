@@ -48,6 +48,7 @@ flowchart TB
     PIPELINE["pipeline.rs<br/>S5 ~S6"]
     REGISTRY["registry.rs<br/>S5 ~S6"]
     HOST["host.rs<br/>S5"]
+    PKGSRC["pkgsource.rs<br/>S7 fallback zinciri"]
   end
 
   subgraph BOOT["boot_guard/ (dual-boot koruması)"]
@@ -149,6 +150,9 @@ flowchart TB
   PIPELINE --> BG_REC
   PIPELINE --> RESTORE
   PIPELINE --> HOST
+  PIPELINE --> PKGSRC
+  RESTORE --> PKGSRC
+  PKGSRC --> X_WINGET
   REGISTRY --> X_WINREG
   HOST --> X_NET
   HOST --> X_LINPM

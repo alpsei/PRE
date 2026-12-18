@@ -42,6 +42,10 @@ pub struct InstalledApp {
     pub registry_key: String,
     /// Winget package id, when the app matches a known rule.
     pub winget_id: Option<String>,
+    /// Where the app is reinstalled from (the tag in the scan list).
+    pub install_source: crate::pkgsource::InstallSource,
+    pub scoop_id: Option<String>,
+    pub choco_id: Option<String>,
     pub profile_paths: Vec<ProfilePath>,
 }
 
@@ -112,10 +116,18 @@ pub struct SkippedFile {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct AppSelection {
     pub name: String,
     pub version: Option<String>,
+    /// Silent installer download for apps no package manager has (`https://...exe` / `.msi`).
+    #[serde(default)]
+    pub direct_url: Option<String>,
+    #[serde(default)]
+    pub silent_args: Option<String>,
+    /// Pack this folder in the bundle and restore it as a portable app instead of installing.
+    #[serde(default)]
+    pub portable_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -180,6 +192,9 @@ pub struct PlannedSource {
     pub app_name: Option<String>,
     pub app_version: Option<String>,
     pub winget_id: Option<String>,
+    /// Fallback install sources recorded in the manifest.
+    #[serde(skip)]
+    pub source: crate::manifest::AppSource,
     /// `%ENVVAR%` template for app profiles.
     pub config_path: Option<String>,
     pub path: String,
@@ -194,6 +209,8 @@ pub struct PlannedApp {
     pub name: String,
     pub version: Option<String>,
     pub winget_id: Option<String>,
+    #[serde(skip)]
+    pub source: crate::manifest::AppSource,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -330,6 +347,11 @@ pub struct PlannedInstall {
     pub id: String,
     /// Manifest entries sharing this id (multi-path apps), installed once.
     pub names: Vec<String>,
+    /// First source of the chain (winget, scoop, chocolatey or a direct download).
+    pub source: crate::pkgsource::InstallSource,
+    /// The whole chain; not sent to the UI.
+    #[serde(skip)]
+    pub spec: crate::pkgsource::InstallSpec,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -338,7 +360,9 @@ pub struct RestorePlan {
     pub created_at: String,
     pub items: Vec<RestoreItem>,
     pub installs: Vec<PlannedInstall>,
-    /// Selected at backup time but not in the rule dictionary: reinstall by hand.
+    /// Portable apps: their folder is restored with the files, nothing is installed.
+    pub portable_apps: Vec<String>,
+    /// Nothing automatic is known for these (reinstall by hand).
     pub manual_apps: Vec<String>,
     pub winget_version: Option<String>,
     /// Blocking issues; nothing is restored while any exist.
@@ -355,6 +379,8 @@ pub enum InstallStatus {
     Failed,
     Planned,
     Skipped,
+    /// A portable app: its folder was restored with the files, nothing to install.
+    Portable,
 }
 
 #[derive(Debug, Clone, Serialize)]

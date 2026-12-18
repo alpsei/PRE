@@ -25,8 +25,15 @@ export interface InstalledApp {
   hive: RegistryHive;
   registry_key: string;
   winget_id: string | null;
+  /** Where the app is reinstalled from: the tag shown next to it. */
+  install_source: InstallSource;
+  scoop_id: string | null;
+  choco_id: string | null;
   profile_paths: ProfilePath[];
 }
+
+/** `manual` = nothing automatic is known; `direct` = only a recorded installer download. */
+export type InstallSource = "winget" | "scoop" | "choco" | "direct" | "portable" | "manual";
 
 export interface DirectoryNode {
   path: string;
@@ -78,6 +85,11 @@ export interface SkippedFile {
 export interface AppSelection {
   name: string;
   version: string | null;
+  /** `https://` link to a silent `.exe` / `.msi` installer, tried after the package managers. */
+  direct_url?: string | null;
+  silent_args?: string | null;
+  /** Pack this folder into the bundle and restore it as a portable app. */
+  portable_path?: string | null;
 }
 
 /** Which zero-touch install files to write. Disk selection is never part of them. */
@@ -260,6 +272,8 @@ export interface LaunchInfo {
 }
 
 export interface AutoRestoreRequest {
+  /** Let the fallback chain install Scoop when it is missing. */
+  install_scoop?: boolean;
   dry_run: boolean;
   bundle: string | null;
   target_user: string | null;
@@ -322,6 +336,12 @@ export interface FileOutcome {
   skipped: SkippedFile[];
 }
 
+export interface ManualItem {
+  name: string;
+  reason: string;
+  hint: string;
+}
+
 export interface PipelineReport {
   dry_run: boolean;
   source_os: "windows" | "linux";
@@ -332,5 +352,7 @@ export interface PipelineReport {
   boot: { result: "not_in_bundle" | "skipped" | "recovered" | "failed"; detail?: unknown };
   packages: Outcome[];
   extensions: Outcome[];
+  /** Apps nothing could install automatically: the person reinstalls these. */
+  manual: ManualItem[];
   warnings: string[];
 }

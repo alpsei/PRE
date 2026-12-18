@@ -56,6 +56,8 @@ fn read_entry(key: &RegKey, hive: RegistryHive, registry_key: String) -> Option<
         return None;
     }
     let rule = appdata_map::find_rule(&name);
+    let winget_id = rule.map(|r| r.winget_id.to_string());
+    let (install_source, alt) = crate::pkgsource::resolve(winget_id.as_deref(), &name);
     Some(InstalledApp {
         version: string_value(key, "DisplayVersion"),
         publisher: string_value(key, "Publisher"),
@@ -66,7 +68,10 @@ fn read_entry(key: &RegKey, hive: RegistryHive, registry_key: String) -> Option<
             .map(|kb| u64::from(kb) * 1024),
         hive,
         registry_key,
-        winget_id: rule.map(|r| r.winget_id.to_string()),
+        winget_id,
+        install_source,
+        scoop_id: alt.scoop,
+        choco_id: alt.choco,
         profile_paths: rule
             .map(|r| r.paths.iter().map(|p| p.to_profile_path()).collect())
             .unwrap_or_default(),

@@ -248,6 +248,9 @@ pub struct AutoRestoreRequest {
     pub bundle: Option<String>,
     #[serde(default)]
     pub target_user: Option<String>,
+    /// Let the fallback chain install Scoop when it is missing (off unless the person ticks it).
+    #[serde(default)]
+    pub install_scoop: bool,
 }
 
 /// Runs the same pipeline as `PRE --auto-restore`, streaming `restore-telemetry` events. Track B
@@ -265,8 +268,10 @@ pub async fn start_auto_restore(
         dry_run: request.dry_run,
         bundle: request.bundle.filter(|b| !b.trim().is_empty()).map(PathBuf::from),
         target_user: request.target_user.filter(|u| !u.trim().is_empty()),
+        install_scoop: request.install_scoop,
         ..Default::default()
     };
+    crate::pkgsource::set_bootstrap_scoop(args.install_scoop);
     run_job(&state, move |cancel| {
         let (inv, env) = cli::resolve(&args)?;
         let opts = cli::pipeline_options(&inv, env);

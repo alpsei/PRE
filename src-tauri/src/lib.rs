@@ -9,6 +9,7 @@ mod manifest;
 mod migrate;
 mod models;
 mod pipeline;
+mod pkgsource;
 mod preview;
 mod recovery;
 mod registry;

@@ -2,7 +2,7 @@
 // locations (step 1). Selection state lives here; the wizard reads it through `selectedApps()`.
 import { el, formatBytes, formatCount, pill } from "./dom";
 import { analyzeDirectory, scanInstalledApps } from "./ipc";
-import type { AppPreview, AppSelection, Compat, InstalledApp, MigrationPreview, PreviewApp } from "./types";
+import type { AppPreview, AppSelection, Compat, InstalledApp, InstallSource, MigrationPreview, PreviewApp } from "./types";
 
 interface AppEntry {
   app: InstalledApp;
@@ -10,6 +10,28 @@ interface AppEntry {
   preview: AppPreview | null;
   /** Payload estimate per profile path after exclusions; undefined while measuring. */
   sizes: (string | undefined)[];
+  /** Pack the install folder into the bundle instead of reinstalling (apps no package manager has). */
+  portable: boolean;
+  directUrl: string;
+  silentArgs: string;
+}
+
+const SOURCE_TAG: Record<InstallSource, { text: string; tone: "ok" | "caution" | "quiet"; hint: string }> = {
+  winget: { text: "winget", tone: "ok", hint: "Reinstalled with winget" },
+  scoop: { text: "scoop", tone: "ok", hint: "Not on winget; reinstalled with Scoop" },
+  choco: { text: "choco", tone: "ok", hint: "Not on winget; reinstalled with Chocolatey when it is installed" },
+  direct: { text: "direct", tone: "caution", hint: "Reinstalled from the installer link you gave" },
+  portable: { text: "portable", tone: "ok", hint: "Its folder is packed in the backup; nothing to install" },
+  manual: { text: "manual", tone: "caution", hint: "No automatic source is known: it will be on the manual install list" },
+};
+
+const hasDirect = (e: AppEntry) => /^https:\/\/\S+\.(exe|msi)(\?\S*)?$/i.test(e.directUrl.trim());
+
+/** The tag for one app, taking the person's portable / direct choices into account. */
+function sourceOf(e: AppEntry): InstallSource {
+  if (e.portable) return "portable";
+  if (e.app.install_source === "manual" && hasDirect(e)) return "direct";
+  return e.app.install_source;
 }
 
 let entries: AppEntry[] = [];
@@ -18,7 +40,16 @@ let onChange: () => void = () => {};
 let status: HTMLElement;
 let list: HTMLElement;
 
-export const selectedApps = (): AppSelection[] => entries.filter((e) => e.selected).map((e) => ({ name: e.app.name, version: e.app.version }));
+export const selectedApps = (): AppSelection[] =>
+  entries
+    .filter((e) => e.selected)
+    .map((e) => ({
+      name: e.app.name,
+      version: e.app.version,
+      direct_url: !e.portable && hasDirect(e) ? e.directUrl.trim() : null,
+      silent_args: !e.portable && hasDirect(e) && e.silentArgs.trim() ? e.silentArgs.trim() : null,
+      portable_path: e.portable ? e.app.install_location : null,
+    }));
 
 /** What the migration preview needs to know about every scanned app. */
 export const previewInput = (): PreviewApp[] =>
@@ -72,7 +103,7 @@ async function scan() {
   try {
     const apps = await scanInstalledApps();
     // Recognized apps with a profile on disk start selected; everything else is opt-in.
-    entries = apps.map((app) => ({ app, selected: app.profile_paths.some((p) => p.exists), preview: null, sizes: app.profile_paths.map(() => undefined) }));
+    entries = apps.map((app) => ({ app, selected: app.profile_paths.some((p) => p.exists), preview: null, sizes: app.profile_paths.map(() => undefined), portable: false, directUrl: "", silentArgs: "" }));
     render();
     onChange();
     await measureProfiles();
@@ -107,15 +138,55 @@ const COMPAT_LABEL: Record<Compat, { text: string; tone: "ok" | "caution" | "qui
 };
 
 function render() {
-  const mapped = entries.filter((e) => e.app.winget_id).length;
+  const mapped = entries.filter((e) => e.app.install_source !== "manual").length;
   const selected = entries.filter((e) => e.selected).length;
   status.textContent = entries.length
     ? `${entries.length} apps found, ${mapped} recognized, ${selected} selected`
     : "No apps found yet.";
   const visible = entries.filter((e) => !filter || e.app.name.toLowerCase().includes(filter));
   // Recognized apps first, then alphabetical (backend order).
-  visible.sort((a, b) => Number(!a.app.winget_id) - Number(!b.app.winget_id));
+  visible.sort((a, b) => Number(a.app.install_source === "manual") - Number(b.app.install_source === "manual"));
   list.replaceChildren(...(visible.length ? visible.map(row) : [el("li", "empty", "No app matches that filter.")]));
+}
+
+/** Portable folder and direct installer link, for apps that no package manager has. */
+function sourceControls(entry: AppEntry): HTMLElement {
+  const box = el("div", "row-source");
+  if (entry.app.install_location) {
+    const label = el("label", "row-check");
+    const portable = el("input");
+    portable.type = "checkbox";
+    portable.checked = entry.portable;
+    portable.addEventListener("change", () => {
+      entry.portable = portable.checked;
+      render();
+      onChange();
+    });
+    label.append(portable, el("span", "", ` Portable: pack its folder (${entry.app.install_location}) in the backup`));
+    box.append(label);
+  }
+  if (!entry.portable) {
+    const url = el("input", "row-input");
+    url.type = "url";
+    url.placeholder = "https://… installer (.exe / .msi), optional";
+    url.value = entry.directUrl;
+    url.setAttribute("aria-label", `Installer link for ${entry.app.name}`);
+    const args = el("input", "row-input");
+    args.placeholder = "Silent switches, e.g. /S";
+    args.value = entry.silentArgs;
+    args.setAttribute("aria-label", `Silent switches for ${entry.app.name}`);
+    url.addEventListener("change", () => {
+      entry.directUrl = url.value;
+      render();
+      onChange();
+    });
+    args.addEventListener("change", () => {
+      entry.silentArgs = args.value;
+      onChange();
+    });
+    box.append(url, args);
+  }
+  return box;
 }
 
 function row(entry: AppEntry): HTMLElement {
@@ -132,11 +203,16 @@ function row(entry: AppEntry): HTMLElement {
   });
 
   const main = el("div", "row-main");
-  main.append(el("div", "row-title", app.name));
+  const title = el("div", "row-title", app.name);
+  const tag = SOURCE_TAG[sourceOf(entry)];
+  title.append(" ", pill(tag.text, tag.tone, tag.hint));
+  main.append(title);
   const meta = [app.version, app.publisher].filter(Boolean).join(", ");
   if (meta) main.append(el("div", "row-sub", meta));
-  if (!app.winget_id) {
-    main.append(el("div", "row-sub", "Not in the rule dictionary; it is listed so you can reinstall it by hand."));
+  if (app.install_source === "manual" && !entry.portable && !hasDirect(entry)) {
+    main.append(el("div", "row-sub", "No package manager is known for it; it lands on the manual install list unless you add a source below."));
+  } else if (app.install_source === "scoop" || app.install_source === "choco") {
+    main.append(el("div", "row-sub", `Not on winget; ${app.install_source === "scoop" ? "Scoop" : "Chocolatey"}: ${app.scoop_id ?? app.choco_id}`));
   } else if (app.profile_paths.length === 0) {
     main.append(el("div", "row-sub", "Reinstall only: there is no profile data to back up."));
   }
@@ -158,6 +234,7 @@ function row(entry: AppEntry): HTMLElement {
     lines.append(li2);
   });
   if (app.profile_paths.length) main.append(lines);
+  if (app.install_source === "manual" || app.install_source === "direct") main.append(sourceControls(entry));
 
   const side = el("div", "row-side");
   const label = preview ? COMPAT_LABEL[preview.compat] : null;

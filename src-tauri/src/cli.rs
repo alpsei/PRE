@@ -31,7 +31,7 @@ use crate::recovery::bundle::{self, BUNDLE_DIR_NAME};
 use crate::registry::WinRegistry;
 use crate::restore::{self, Winget};
 
-pub const USAGE: &str = "usage: PRE --auto-restore [--bundle <dir>] [--target-user <name>] [--dry-run] [--headless | --window]";
+pub const USAGE: &str = "usage: PRE --auto-restore [--bundle <dir>] [--target-user <name>] [--dry-run] [--install-scoop] [--headless | --window]";
 
 pub const EXIT_OK: i32 = 0;
 /// The restore finished but some items failed (see the report).
@@ -47,6 +47,8 @@ pub struct CliArgs {
     pub dry_run: bool,
     pub headless: bool,
     pub window: bool,
+    /// Let the fallback chain install Scoop when it is missing (ADL-0015).
+    pub install_scoop: bool,
     pub bundle: Option<PathBuf>,
     pub target_user: Option<String>,
 }
@@ -82,6 +84,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<CliArgs>
                     return Err("--dry-run was given twice".into());
                 }
                 out.dry_run = true;
+            }
+            "--install-scoop" => {
+                if std::mem::replace(&mut out.install_scoop, true) {
+                    return Err("--install-scoop was given twice".into());
+                }
             }
             "--headless" | "--window" => {
                 let slot = if flag == "--headless" { &mut out.headless } else { &mut out.window };
@@ -120,8 +127,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<CliArgs>
     }
     if !auto {
         // Window mode. The flags below only make sense for a headless run.
-        if out.dry_run || seen_bundle || seen_user || out.headless || out.window {
-            return Err("--dry-run, --bundle, --target-user, --headless and --window need --auto-restore".into());
+        if out.dry_run || out.install_scoop || seen_bundle || seen_user || out.headless || out.window {
+            return Err("--dry-run, --install-scoop, --bundle, --target-user, --headless and --window need --auto-restore".into());
         }
         return Ok(None);
     }
@@ -291,6 +298,7 @@ pub fn run(args: CliArgs) -> i32 {
         }
     };
     let opts = pipeline_options(&inv, env);
+    crate::pkgsource::set_bootstrap_scoop(args.install_scoop);
     let cancel = AtomicBool::new(false);
     let controls = Controls::default();
     log.line(&format!("PRE: restoring from {}{}", inv.bundle_dir.display(), if inv.dry_run { " (dry run)" } else { "" }));

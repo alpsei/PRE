@@ -10,13 +10,14 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::boot_guard::snapshot as boot_snapshot;
 use crate::boot_guard::{BootOps, SNAPSHOT_FILE};
 use crate::manifest::{
-    self, BackupManifest, BlobSummary, ManifestApp, ManifestCustomPath, OsTarget, MANIFEST_VERSION_BUNDLE,
+    self, AppSource, BackupManifest, BlobSummary, ManifestApp, ManifestCustomPath, OsTarget, MANIFEST_VERSION_BUNDLE,
 };
 use crate::migrate::extensions as vscode_ext;
 use crate::models::{
-    BackupPhase, BackupPlan, BackupProgress, BackupRequest, BackupResult, PlannedApp, PlannedSource, SourceKind,
+    AppSelection, BackupPhase, BackupPlan, BackupProgress, BackupRequest, BackupResult, PlannedApp, PlannedSource, SourceKind,
     UnattendRequest,
 };
+use crate::pkgsource::{self, InstallSource, InstallSpec};
 use crate::registry::RegistryEntry;
 use crate::recovery::bundle;
 use crate::scanner::appdata_map;
@@ -108,6 +109,7 @@ pub fn build_plan(req: &BackupRequest) -> BackupPlan {
     for app in &req.apps {
         let rule = appdata_map::find_rule(&app.name);
         let winget_id = rule.map(|r| r.winget_id.to_string());
+        let app_source = fallback_source(app, winget_id.as_deref(), &mut sources, &mut notes);
         let mut has_source = false;
         for path_rule in rule.map_or(&[][..], |r| r.paths) {
             let Some(path) = path_rule.resolve().filter(|p| p.exists()) else {
@@ -121,6 +123,7 @@ pub fn build_plan(req: &BackupRequest) -> BackupPlan {
                 app_name: Some(app.name.clone()),
                 app_version: app.version.clone(),
                 winget_id: winget_id.clone(),
+                source: app_source.clone(),
                 config_path: Some(path_rule.template()),
                 path: path.to_string_lossy().into_owned(),
                 excludes: analyzer::with_global_excludes(path_rule.excludes),
@@ -129,7 +132,7 @@ pub fn build_plan(req: &BackupRequest) -> BackupPlan {
             });
         }
         if !has_source {
-            reinstall_only.push(PlannedApp { name: app.name.clone(), version: app.version.clone(), winget_id });
+            reinstall_only.push(PlannedApp { name: app.name.clone(), version: app.version.clone(), winget_id, source: app_source });
         }
     }
 
@@ -148,6 +151,7 @@ pub fn build_plan(req: &BackupRequest) -> BackupPlan {
             app_name: None,
             app_version: None,
             winget_id: None,
+            source: Default::default(),
             config_path: None,
             path: raw.clone(),
             excludes: Vec::new(),
@@ -533,6 +537,7 @@ fn package(
                 blob_file: Some(blob_file),
                 excludes: source.excludes.clone(),
                 stats: summary,
+                source: source.source.clone(),
             }),
             SourceKind::Custom => custom_paths.push(ManifestCustomPath {
                 original_path: source.path.clone(),
@@ -549,6 +554,7 @@ fn package(
         blob_file: None,
         excludes: Vec::new(),
         stats: BlobSummary::default(),
+        source: app.source.clone(),
     }));
 
     progress.phase = BackupPhase::Finalizing;
@@ -614,9 +620,50 @@ fn drop_nested_sources(sources: &mut Vec<PlannedSource>, reinstall_only: &mut Ve
                 name: s.app_name.clone().unwrap_or_default(),
                 version: s.app_version.clone(),
                 winget_id: s.winget_id.clone(),
+                source: s.source.clone(),
             });
         }
     }
+}
+
+/// Install sources recorded for one selected app (ADL-0015): the scoop / choco ids, a validated
+/// direct download, or a portable folder. A portable folder is packed as a custom path, so it
+/// travels in the zstd bundle like any other folder; the manifest entry only remembers where it lives.
+fn fallback_source(app: &AppSelection, winget_id: Option<&str>, sources: &mut Vec<PlannedSource>, notes: &mut Vec<String>) -> AppSource {
+    let (_, alt) = pkgsource::resolve(winget_id, &app.name);
+    let mut out = AppSource { scoop_id: alt.scoop, choco_id: alt.choco, ..AppSource::default() };
+    if let Some(url) = app.direct_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        let direct = pkgsource::Direct { url: url.to_string(), silent_args: app.silent_args.as_deref().map(str::trim).filter(|a| !a.is_empty()).map(String::from) };
+        match pkgsource::validate_direct(&direct) {
+            Ok(()) => (out.direct_url, out.silent_args) = (Some(direct.url), direct.silent_args),
+            Err(e) => notes.push(format!("{}: direct download ignored: {e}", app.name)),
+        }
+    }
+    if let Some(raw) = app.portable_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        let path = Path::new(raw);
+        if path.is_dir() && path.parent().is_some() {
+            sources.push(PlannedSource {
+                kind: SourceKind::Custom,
+                label: format!("{} (portable)", app.name),
+                app_name: None,
+                app_version: None,
+                winget_id: None,
+                source: AppSource::default(),
+                config_path: None,
+                path: raw.to_string(),
+                excludes: Vec::new(),
+                size_bytes: 0,
+                file_count: 0,
+            });
+            out.portable_path = Some(raw.to_string());
+            out.install_source = Some(InstallSource::Portable);
+            return out;
+        }
+        notes.push(format!("{}: portable folder {raw} not found, skipped", app.name));
+    }
+    let spec = InstallSpec { winget: winget_id.map(String::from), scoop: out.scoop_id.clone(), choco: out.choco_id.clone(), direct: out.direct_url.clone().map(|url| pkgsource::Direct { url, silent_args: out.silent_args.clone() }) };
+    out.install_source = Some(spec.primary());
+    out
 }
 
 /// Case-insensitive, component-wise "`path` is `base` or below it".
@@ -666,6 +713,7 @@ mod tests {
             app_name: app.map(Into::into),
             app_version: None,
             winget_id: None,
+            source: AppSource::default(),
             config_path: None,
             path: path.into(),
             excludes: Vec::new(),
@@ -713,6 +761,40 @@ mod tests {
     }
 
     #[test]
+    fn fallback_source_records_ids_validates_direct_downloads_and_packs_portable_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sources, mut notes) = (Vec::new(), Vec::new());
+
+        // A known app keeps its winget-first chain and gets its scoop / choco ids.
+        let vlc = AppSelection { name: "VLC media player".into(), ..Default::default() };
+        let s = fallback_source(&vlc, Some("VideoLAN.VLC"), &mut sources, &mut notes);
+        assert_eq!((s.install_source, s.scoop_id.as_deref(), s.choco_id.as_deref()), (Some(InstallSource::Winget), Some("extras/vlc"), Some("vlc")));
+
+        // An unknown app with a safe direct download is tagged `direct`; an unsafe one is dropped with a note.
+        let ok = AppSelection { name: "Odd Tool".into(), direct_url: Some("https://example.com/odd.exe".into()), silent_args: Some("/S".into()), ..Default::default() };
+        let s = fallback_source(&ok, None, &mut sources, &mut notes);
+        assert_eq!((s.install_source, s.direct_url.as_deref(), s.silent_args.as_deref()), (Some(InstallSource::Direct), Some("https://example.com/odd.exe"), Some("/S")));
+        let bad = AppSelection { name: "Odd Tool".into(), direct_url: Some("http://example.com/odd.exe".into()), ..Default::default() };
+        let s = fallback_source(&bad, None, &mut sources, &mut notes);
+        assert_eq!((s.install_source, s.direct_url), (Some(InstallSource::Manual), None));
+        assert!(notes.iter().any(|n| n.contains("direct download ignored")));
+
+        // A portable folder becomes a custom source (so it lands in the zstd bundle) and is never "manual".
+        let folder = dir.path().join("MyTool");
+        fs::create_dir_all(&folder).unwrap();
+        let portable = AppSelection { name: "MyTool".into(), portable_path: Some(folder.to_string_lossy().into_owned()), ..Default::default() };
+        let s = fallback_source(&portable, None, &mut sources, &mut notes);
+        assert_eq!(s.install_source, Some(InstallSource::Portable));
+        assert_eq!(sources.len(), 1);
+        assert_eq!((sources[0].kind, sources[0].path.as_str()), (SourceKind::Custom, folder.to_str().unwrap()));
+
+        // A missing folder falls back to the normal chain and says so.
+        let gone = AppSelection { name: "Gone".into(), portable_path: Some(dir.path().join("nope").to_string_lossy().into_owned()), ..Default::default() };
+        assert_eq!(fallback_source(&gone, None, &mut sources, &mut notes).install_source, Some(InstallSource::Manual));
+        assert!(notes.iter().any(|n| n.contains("portable folder")));
+    }
+
+    #[test]
     fn plan_rejects_unknown_drive_and_empty_selection() {
         let plan = build_plan(&BackupRequest { target_root: "?:\\".into(), ..Default::default() });
         assert!(plan.problems.iter().any(|p| p.contains("not available")));
@@ -732,7 +814,7 @@ mod tests {
         let req = BackupRequest {
             target_root: target,
             apps: ["Git", "OBS Studio", "Unmapped Example App"]
-                .map(|name| AppSelection { name: name.into(), version: None })
+                .map(|name| AppSelection { name: name.into(), ..Default::default() })
                 .into(),
             custom_paths: vec![docs.clone()],
             ..Default::default()

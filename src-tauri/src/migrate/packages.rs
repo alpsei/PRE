@@ -34,6 +34,9 @@ pub enum Pm {
     Dnf,
     Pacman,
     Flatpak,
+    /// Windows only; used by the fallback chain (ADL-0015), never in `packages_map.json`.
+    Scoop,
+    Choco,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +102,7 @@ impl PackageRecord {
             Pm::Dnf => self.dnf.as_deref(),
             Pm::Pacman => self.pacman.as_deref(),
             Pm::Flatpak => self.flatpak.as_deref(),
+            Pm::Scoop | Pm::Choco => None,
         }
     }
 
@@ -225,6 +229,8 @@ fn id_ok(pm: Pm, id: &str) -> bool {
             chars(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '_' | '-' | '@')) && !id.starts_with(['-', '.'])
         }
         Pm::Flatpak => chars(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) && id.contains('.') && !id.starts_with('-'),
+        Pm::Scoop => crate::pkgsource::is_valid_scoop_id(id),
+        Pm::Choco => crate::pkgsource::is_valid_choco_id(id),
     }
 }
 

@@ -50,6 +50,12 @@ pub trait Installer {
             })
             .collect()
     }
+
+    /// Downloads and silently runs a recorded installer (`direct_url`, ADL-0015). Only Windows
+    /// installers do; everything else reports it as unsupported.
+    fn install_direct(&self, _url: &str, _silent_args: Option<&str>) -> (InstallStatus, String) {
+        (InstallStatus::Failed, "direct installer downloads are not supported on this system".into())
+    }
 }
 
 pub struct Winget;
@@ -78,6 +84,19 @@ impl Installer for Winget {
             }
             Err(e) => (InstallStatus::Failed, format!("could not start winget: {e}")),
         }
+    }
+
+    fn install_batch(&self, pm: Pm, ids: &[String]) -> Vec<(InstallStatus, String)> {
+        match pm {
+            Pm::Winget => ids.iter().map(|id| self.install(id)).collect(),
+            Pm::Scoop => crate::pkgsource::install_scoop(ids),
+            Pm::Choco => crate::pkgsource::install_choco(ids),
+            other => ids.iter().map(|_| (InstallStatus::Failed, format!("{other:?} packages cannot be installed by this installer"))).collect(),
+        }
+    }
+
+    fn install_direct(&self, url: &str, silent_args: Option<&str>) -> (InstallStatus, String) {
+        crate::pkgsource::install_direct_real(url, silent_args)
     }
 }
 
@@ -304,21 +323,33 @@ pub fn plan_restore(
     // One install per winget id, even when an app has several profile entries.
     let mut installs: Vec<PlannedInstall> = Vec::new();
     let mut manual_apps: Vec<String> = Vec::new();
+    let mut portable_apps: Vec<String> = Vec::new();
     for app in &manifest.apps {
-        match &app.id {
-            Some(id) if !is_valid_winget_id(id) => problems.push(format!("{}: invalid winget id {id:?}", app.name)),
-            Some(id) => match installs.iter_mut().find(|p| p.id.eq_ignore_ascii_case(id)) {
+        if app.is_portable() {
+            if !portable_apps.contains(&app.name) {
+                portable_apps.push(app.name.clone());
+            }
+            continue;
+        }
+        let spec = app.spec();
+        if let Some(id) = app.id.as_deref().filter(|id| !is_valid_winget_id(id)) {
+            problems.push(format!("{}: invalid winget id {id:?}", app.name));
+        } else if !spec.has_any() && spec.direct.is_none() {
+            if !manual_apps.contains(&app.name) {
+                manual_apps.push(app.name.clone());
+            }
+        } else {
+            let key = spec.display_id(&app.name);
+            match installs.iter_mut().find(|p| p.id.eq_ignore_ascii_case(&key)) {
                 Some(planned) if !planned.names.contains(&app.name) => planned.names.push(app.name.clone()),
                 Some(_) => {}
-                None => installs.push(PlannedInstall { id: id.clone(), names: vec![app.name.clone()] }),
-            },
-            None if !manual_apps.contains(&app.name) => manual_apps.push(app.name.clone()),
-            None => {}
+                None => installs.push(PlannedInstall { id: key, names: vec![app.name.clone()], source: spec.primary(), spec }),
+            }
         }
     }
 
     let mut winget_version = None;
-    if req.install_apps && !installs.is_empty() {
+    if req.install_apps && installs.iter().any(|p| p.spec.winget.is_some()) {
         match installer.version() {
             Ok(v) => winget_version = Some(v),
             Err(e) => problems.push(format!("{e} (untick \"Install apps\" to restore files only)")),
@@ -330,6 +361,7 @@ pub fn plan_restore(
         created_at: manifest.created_at,
         items,
         installs,
+        portable_apps,
         manual_apps,
         winget_version,
         problems,
@@ -363,6 +395,7 @@ pub fn run_restore(
     };
 
     let mut installs = Vec::new();
+    let mut manual_apps = plan.manual_apps.clone();
     for (i, planned) in plan.installs.iter().enumerate() {
         let name = planned.names.join(", ");
         if !req.install_apps {
@@ -380,9 +413,18 @@ pub fn run_restore(
         progress.step = i;
         progress.label = name.clone();
         emit(progress.clone());
-        let (status, detail) = installer.install(&planned.id);
-        installs.push(InstallResult { id: planned.id.clone(), name, status, detail });
+        // winget first, then scoop, then chocolatey, then a recorded direct download (ADL-0015).
+        let chain = crate::pkgsource::run_chain(installer, &planned.spec);
+        if matches!(chain.status, InstallStatus::NotFound | InstallStatus::Failed) {
+            for n in &planned.names {
+                if !manual_apps.contains(n) {
+                    manual_apps.push(n.clone());
+                }
+            }
+        }
+        installs.push(InstallResult { id: planned.id.clone(), name, status: chain.status, detail: chain.detail });
     }
+    installs.extend(plan.portable_apps.iter().map(|name| portable_result(name)));
 
     progress.phase = RestorePhase::Extracting;
     let mut items = Vec::new();
@@ -424,11 +466,39 @@ pub fn run_restore(
         });
     }
 
-    Ok(RestoreReport { dry_run: false, installs, items, manual_apps: plan.manual_apps })
+    Ok(RestoreReport { dry_run: false, installs, items, manual_apps })
+}
+
+fn portable_result(name: &str) -> InstallResult {
+    InstallResult {
+        id: name.to_string(),
+        name: name.to_string(),
+        status: InstallStatus::Portable,
+        detail: "portable app: its folder comes back with the files, nothing to install".into(),
+    }
+}
+
+/// The commands the chain would run, in order.
+fn dry_run_detail(p: &PlannedInstall) -> String {
+    let mut parts: Vec<String> = p
+        .spec
+        .steps()
+        .iter()
+        .map(|(pm, id)| match pm {
+            Pm::Winget => format!("winget install --id {id} --exact --source winget --silent"),
+            Pm::Scoop => format!("scoop install {id}"),
+            Pm::Choco => format!("choco install {id} -y"),
+            _ => id.clone(),
+        })
+        .collect();
+    if p.spec.direct.is_some() {
+        parts.push("recorded direct installer download".into());
+    }
+    parts.join("  ->  ")
 }
 
 fn dry_run_report(req: &RestoreRequest, plan: RestorePlan) -> RestoreReport {
-    let installs = plan
+    let installs: Vec<InstallResult> = plan
         .installs
         .iter()
         .map(|p| InstallResult {
@@ -436,11 +506,12 @@ fn dry_run_report(req: &RestoreRequest, plan: RestorePlan) -> RestoreReport {
             name: p.names.join(", "),
             status: if req.install_apps { InstallStatus::Planned } else { InstallStatus::Skipped },
             detail: if req.install_apps {
-                format!("winget install --id {} --exact --source winget --silent", p.id)
+                dry_run_detail(p)
             } else {
                 "app installation turned off".into()
             },
         })
+        .chain(plan.portable_apps.iter().map(|n| portable_result(n)))
         .collect();
     let items = plan
         .items
@@ -844,6 +915,7 @@ mod tests {
             blob_file: blob.map(Into::into),
             excludes: vec![],
             stats,
+            source: Default::default(),
         };
         let mut manifest = BackupManifest {
             manifest_version: MANIFEST_VERSION.into(),
@@ -921,6 +993,122 @@ mod tests {
         // Nothing escaped the sandbox.
         assert!(!resolve_template(CODE_TEMPLATE).unwrap().exists());
         assert!(!resolve_template(GIT_TEMPLATE).unwrap().exists());
+    }
+
+    /// Scripted installer for the fallback chain: `(pm, id) -> result`, anything else is NotFound.
+    #[derive(Default)]
+    struct ChainInstaller {
+        calls: RefCell<Vec<String>>,
+        results: Vec<((Pm, &'static str), InstallStatus)>,
+    }
+
+    impl Installer for ChainInstaller {
+        fn version(&self) -> Result<String, String> {
+            Ok("v-test".into())
+        }
+        fn install(&self, id: &str) -> (InstallStatus, String) {
+            self.install_batch(Pm::Winget, &[id.to_string()]).remove(0)
+        }
+        fn install_batch(&self, pm: Pm, ids: &[String]) -> Vec<(InstallStatus, String)> {
+            ids.iter()
+                .map(|id| {
+                    self.calls.borrow_mut().push(format!("{pm:?} {id}"));
+                    let status = self.results.iter().find(|((p, i), _)| *p == pm && *i == id).map_or(InstallStatus::NotFound, |(_, s)| *s);
+                    (status, String::new())
+                })
+                .collect()
+        }
+        fn install_direct(&self, url: &str, args: Option<&str>) -> (InstallStatus, String) {
+            self.calls.borrow_mut().push(format!("direct {url} {}", args.unwrap_or("")));
+            (InstallStatus::Installed, String::new())
+        }
+    }
+
+    #[test]
+    fn install_sources_survive_the_manifest_on_disk_and_a_portable_folder_round_trips_through_zstd() {
+        use crate::manifest::AppSource;
+        use crate::pkgsource::InstallSource;
+        let s = Scratch::new("sources");
+        let noise: Vec<u8> = (0..900_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8).collect();
+        s.file("src/portable/tool.exe", &noise);
+        s.file("src/portable/data/config.ini", b"[a]\nb=1\n");
+        fs::create_dir_all(s.path("src/portable/empty")).unwrap();
+
+        let backup = s.path("backup");
+        fs::create_dir_all(&backup).unwrap();
+        let st = compressor::write_blob(&s.path("src/portable"), &[], &backup.join("data_portable.bin"), compressor::PART_SIZE, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        let stats = BlobSummary { original_size_bytes: st.original_bytes, compressed_size_bytes: st.compressed_bytes, file_count: st.file_count, blob_parts: vec![], blake3: None };
+        const OLD_PORTABLE: &str = r"C:\Users\OldUser\Tools\MyPortable";
+        let app = |id: Option<&str>, name: &str, source: AppSource| ManifestApp {
+            id: id.map(Into::into),
+            name: name.into(),
+            version: None,
+            config_path: None,
+            blob_file: None,
+            excludes: vec![],
+            stats: BlobSummary::default(),
+            source,
+        };
+        let manifest_in = BackupManifest {
+            manifest_version: MANIFEST_VERSION.into(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+            os: "Windows".into(),
+            user_profile: Some(r"C:\Users\OldUser".into()),
+            apps: vec![
+                app(None, "Scoop Only", AppSource { install_source: Some(InstallSource::Scoop), scoop_id: Some("extras/scooponly".into()), ..Default::default() }),
+                app(Some("Gone.Winget"), "Gone", AppSource { install_source: Some(InstallSource::Winget), scoop_id: Some("gone".into()), choco_id: Some("gone-choco".into()), ..Default::default() }),
+                app(None, "Direct Tool", AppSource { install_source: Some(InstallSource::Direct), direct_url: Some("https://dl.example.com/t.exe".into()), silent_args: Some("/S".into()), ..Default::default() }),
+                app(None, "My Portable", AppSource { install_source: Some(InstallSource::Portable), portable_path: Some(OLD_PORTABLE.into()), ..Default::default() }),
+                app(None, "Nowhere", AppSource { choco_id: Some("nowhere".into()), ..Default::default() }),
+                app(None, "Plain Unknown", AppSource::default()),
+            ],
+            custom_paths: vec![ManifestCustomPath { original_path: OLD_PORTABLE.into(), blob_file: "data_portable.bin".into(), stats }],
+            ..Default::default()
+        };
+        manifest::write(&backup, &manifest_in).unwrap();
+
+        // The new fields are really in the file, and read back identically.
+        let text = fs::read_to_string(backup.join(MANIFEST_FILE)).unwrap();
+        for key in ["\"install_source\": \"portable\"", "\"scoop_id\"", "\"choco_id\"", "\"direct_url\"", "\"silent_args\"", "\"portable_path\""] {
+            assert!(text.contains(key), "{key} missing in {text}");
+        }
+        let loaded = load_manifest(&backup).unwrap();
+        for (a, b) in manifest_in.apps.iter().zip(&loaded.apps) {
+            assert_eq!((&a.id, &a.name, &a.source), (&b.id, &b.name, &b.source));
+        }
+        assert_eq!(loaded.apps[3].source.portable_path.as_deref(), Some(OLD_PORTABLE));
+        // An app without any of the fields writes none of them (older agents see no difference).
+        assert!(!text.split("Plain Unknown").nth(1).unwrap().split('}').next().unwrap().contains("scoop_id"));
+
+        // Restore into a sandbox with a scripted installer.
+        let installer = ChainInstaller {
+            results: vec![((Pm::Scoop, "extras/scooponly"), InstallStatus::Installed), ((Pm::Choco, "gone-choco"), InstallStatus::Installed)],
+            ..Default::default()
+        };
+        let sandbox = s.path("sandbox");
+        let req = RestoreRequest { backup_dir: backup.to_string_lossy().into_owned(), install_apps: true, overwrite_existing: true, dry_run: false, sandbox_root: Some(sandbox.to_string_lossy().into_owned()) };
+        let report = run_restore(&req, &installer, &AtomicBool::new(false), &mut |_| {}).unwrap();
+
+        // winget not found -> scoop not found -> chocolatey installs; the portable app runs no installer.
+        assert_eq!(
+            *installer.calls.borrow(),
+            ["Scoop extras/scooponly", "Winget Gone.Winget", "Scoop gone", "Choco gone-choco", "direct https://dl.example.com/t.exe /S", "Choco nowhere"]
+        );
+        let status = |name: &str| report.installs.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("{name}")).status;
+        assert_eq!(status("Scoop Only"), InstallStatus::Installed);
+        assert_eq!(status("Gone"), InstallStatus::Installed);
+        assert_eq!(status("Direct Tool"), InstallStatus::Installed);
+        assert_eq!(status("My Portable"), InstallStatus::Portable);
+        assert_eq!(status("Nowhere"), InstallStatus::NotFound);
+        assert!(report.installs.iter().find(|i| i.name == "Gone").unwrap().detail.contains("winget: not found; scoop: not found; chocolatey: installed"));
+        // Nothing is lost: the failed and the unknown app are both on the manual list.
+        assert_eq!(report.manual_apps, ["Plain Unknown", "Nowhere"]);
+
+        // The portable folder came back from the zstd blob byte for byte, empty folder included.
+        let profile = std::env::var("USERPROFILE").unwrap();
+        let restored = sandbox_path(&sandbox, &Path::new(&profile).join(r"Tools\MyPortable"));
+        assert_eq!(tree(&restored), tree(&s.path("src/portable")));
+        assert!(restored.join("empty").is_dir());
     }
 
     #[test]
@@ -1266,7 +1454,7 @@ mod tests {
         let apps = ["Git", "OBS Studio"];
         let req = BackupRequest {
             target_root: target,
-            apps: apps.map(|name| AppSelection { name: name.into(), version: None }).into(),
+            apps: apps.map(|name| AppSelection { name: name.into(), ..Default::default() }).into(),
             custom_paths: vec![docs.to_string_lossy().into_owned()],
             ..Default::default()
         };

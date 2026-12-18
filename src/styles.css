@@ -270,3 +270,21 @@ code, pre, .mono { font-family: var(--font-code); font-size: 0.867rem; }
 .row-input:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .manual-list { margin-top: 12px; }
 .manual-list .items { margin-top: 8px; }
+
+/* ---- Local assistant ------------------------------------------------------------------------- */
+.agent-box { margin: 8px 0 12px; }
+.agent-settings { border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--sheet); padding: 10px 16px; }
+.agent-settings summary { cursor: pointer; font-weight: 550; padding: 4px 0; }
+.agent-settings[open] summary { margin-bottom: 8px; }
+.agent-field { display: grid; gap: 4px; margin: 10px 0; max-width: 520px; }
+.agent-label { font-weight: 550; }
+.agent-ok { color: var(--verified); }
+.agent-bad { color: var(--damaged); }
+.agent-result { margin-top: 8px; }
+.agent-result h4 { margin: 12px 0 4px; }
+.agent-pick { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: start; padding: 6px 0; border-top: 1px solid var(--hairline); list-style: none; }
+.agent-pick-text { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.agent-pick-name { font-weight: 550; overflow-wrap: anywhere; }
+.agent-pick-text .row-sub { flex-basis: 100%; }
+.agent-fix { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-top: 1px solid var(--hairline); list-style: none; align-items: flex-start; }
+.agent-note { display: block; }

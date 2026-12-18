@@ -14,13 +14,23 @@ use crate::migrate::packages::Pm;
 use crate::models::{AppSelection, BackupRequest, InstalledApp, PackageRef};
 use crate::pkgsource::InstallSource;
 
-pub const USAGE: &str = "usage: PRE scan [--json]\n       PRE backup --target <mount point or drive> [--all | --app <name>...] [--config] [--path <folder>...] [--dry-run]\n       PRE restore [--bundle <dir>] [--target-user <name>] [--dry-run] [--install-scoop]";
+pub const USAGE: &str = "usage: PRE scan [--json]
+       PRE agent suggest-backup [--json]
+       PRE agent diagnose --report <saved output of PRE restore> [--json]\n       PRE backup --target <mount point or drive> [--all | --app <name>...] [--config] [--path <folder>...] [--dry-run]\n       PRE restore [--bundle <dir>] [--target-user <name>] [--dry-run] [--install-scoop]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Scan { json: bool },
+    Agent(AgentCmd),
     Backup(BackupArgs),
     Restore(CliArgs),
+}
+
+/// The local model's two jobs (ADL-0017). Both only print proposals; nothing is changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentCmd {
+    SuggestBackup { json: bool },
+    Diagnose { report: PathBuf, json: bool },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -51,6 +61,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Command>
             }
             Ok(Some(Command::Scan { json }))
         }
+        "agent" => parse_agent(&rest).map(|a| Some(Command::Agent(a))),
         "backup" => parse_backup(&rest).map(|b| Some(Command::Backup(b))),
         "restore" => parse_restore(&rest).map(|r| Some(Command::Restore(r))),
         _ => Ok(None),
@@ -62,6 +73,26 @@ fn value<'a>(flag: &str, it: &mut impl Iterator<Item = &'a String>) -> Result<St
     match it.next() {
         Some(v) if !v.starts_with("--") && !v.is_empty() => Ok(v.clone()),
         _ => Err(format!("{flag} needs a value")),
+    }
+}
+
+fn parse_agent(rest: &[String]) -> Result<AgentCmd, String> {
+    let Some((sub, flags)) = rest.split_first() else {
+        return Err("agent needs a task: suggest-backup or diagnose".into());
+    };
+    let (mut json, mut report) = (false, None::<PathBuf>);
+    let mut it = flags.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" if !json => json = true,
+            "--report" if sub == "diagnose" && report.is_none() => report = Some(PathBuf::from(value(a, &mut it)?)),
+            other => return Err(format!("agent {sub}: unexpected argument {other:?}")),
+        }
+    }
+    match sub.as_str() {
+        "suggest-backup" => Ok(AgentCmd::SuggestBackup { json }),
+        "diagnose" => Ok(AgentCmd::Diagnose { report: report.ok_or("agent diagnose needs --report <file>")?, json }),
+        other => Err(format!("unknown agent task {other:?}; use suggest-backup or diagnose")),
     }
 }
 
@@ -188,6 +219,80 @@ pub fn run(cmd: Command) -> i32 {
             EXIT_OK
         }
         Command::Backup(args) => run_backup(&args),
+        Command::Agent(cmd) => run_agent(cmd),
+    }
+}
+
+// ---- agent -----------------------------------------------------------------------------------
+
+pub fn render_suggestion(s: &crate::agent::BackupSuggestion) -> String {
+    let mut out = String::from("Suggested backup (nothing has been changed; review it, then use `PRE backup` or the window):\n");
+    for (title, picks) in [("Keep", &s.include), ("Leave out", &s.exclude)] {
+        out.push_str(&format!("\n{title}:\n"));
+        for p in picks {
+            out.push_str(&format!("  [{}] {} - {}\n", p.kind, p.name, p.reason));
+        }
+        if picks.is_empty() {
+            out.push_str("  (nothing)\n");
+        }
+    }
+    if !s.summary.is_empty() {
+        out.push_str(&format!("\n{}\n", s.summary));
+    }
+    if s.truncated {
+        out.push_str("Note: the model hit the step limit; this may be incomplete.\n");
+    }
+    out
+}
+
+pub fn render_diagnosis(d: &crate::agent::DiagnoseResult) -> String {
+    let mut out = String::from("Proposed fixes (nothing has been installed or changed):\n");
+    for f in &d.fixes {
+        let how = match f.action.as_str() {
+            "use_manager" => format!("install with {}", f.manager.as_deref().unwrap_or("?")),
+            "direct_url" => format!("download {} (check the link yourself first){}", f.url.as_deref().unwrap_or("?"), f.silent_args.as_deref().map(|a| format!(", silent switches {a}")).unwrap_or_default()),
+            "portable" => "copy its folder from the backup (portable)".to_string(),
+            _ => f.steps.clone().unwrap_or_else(|| "do it by hand".into()),
+        };
+        out.push_str(&format!("  {}: {how} - {}\n", f.item, f.reason));
+    }
+    if !d.unaddressed.is_empty() {
+        out.push_str(&format!("No proposal for: {}\n", d.unaddressed.join(", ")));
+    }
+    if !d.summary.is_empty() {
+        out.push_str(&format!("\n{}\n", d.summary));
+    }
+    if d.truncated {
+        out.push_str("Note: the model hit the step limit; this may be incomplete.\n");
+    }
+    out
+}
+
+fn run_agent(cmd: AgentCmd) -> i32 {
+    let cfg = match crate::agent::config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("PRE: {e}");
+            return EXIT_ABORTED;
+        }
+    };
+    let cancel = AtomicBool::new(false);
+    let (json, result) = match cmd {
+        AgentCmd::SuggestBackup { json } => (json, crate::agent::suggest_backup(&cfg, &cancel).map(|s| (render_suggestion(&s), serde_json::to_string_pretty(&s)))),
+        AgentCmd::Diagnose { report, json } => {
+            let issues = std::fs::read_to_string(&report).map_err(|e| format!("cannot read {}: {e}", report.display())).and_then(|t| crate::agent::issues_from_report(&t));
+            (json, issues.and_then(|i| crate::agent::diagnose(&cfg, i, &cancel)).map(|d| (render_diagnosis(&d), serde_json::to_string_pretty(&d))))
+        }
+    };
+    match result {
+        Ok((text, js)) => {
+            println!("{}", if json { js.unwrap_or_default() } else { text });
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("PRE: {e}");
+            EXIT_ABORTED
+        }
     }
 }
 
@@ -256,6 +361,36 @@ mod tests {
         assert_eq!((b.target.as_str(), b.apps.as_slice(), b.config, b.paths.as_slice(), b.dry_run), ("/media/bob/USB", &["git".to_string(), "vim".to_string()][..], true, &["/home/bob/Docs".to_string()][..], true));
         let Command::Restore(r) = cmd(&["restore", "--bundle", "/media/bob/USB/PRE_RECOVERY", "--target-user", "bob", "--dry-run"]) else { panic!() };
         assert_eq!((r.dry_run, r.headless, r.target_user.as_deref(), r.bundle.is_some()), (true, true, Some("bob"), true));
+    }
+
+    #[test]
+    fn the_agent_commands_parse() {
+        assert_eq!(cmd(&["agent", "suggest-backup"]), Command::Agent(AgentCmd::SuggestBackup { json: false }));
+        assert_eq!(cmd(&["agent", "suggest-backup", "--json"]), Command::Agent(AgentCmd::SuggestBackup { json: true }));
+        assert_eq!(cmd(&["agent", "diagnose", "--report", "r.txt", "--json"]), Command::Agent(AgentCmd::Diagnose { report: PathBuf::from("r.txt"), json: true }));
+        for (v, why) in [
+            (&["agent"][..], "needs a task"),
+            (&["agent", "chat"], "unknown agent task"),
+            (&["agent", "diagnose"], "needs --report"),
+            (&["agent", "diagnose", "--report"], "needs a value"),
+            (&["agent", "suggest-backup", "--report", "x"], "unexpected"),
+            (&["agent", "suggest-backup", "--shell", "ls"], "unexpected"),
+        ] {
+            assert!(parse(args(v)).unwrap_err().contains(why), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn suggestions_and_diagnoses_print_readably_and_say_nothing_was_changed() {
+        use crate::agent::tools::{FixProposal, Pick};
+        let pick = |k: &str, n: &str| Pick { kind: k.into(), name: n.into(), reason: "why".into() };
+        let s = crate::agent::BackupSuggestion { include: vec![pick("app", "git")], exclude: vec![], summary: "short".into(), steps: 3, truncated: true };
+        let t = render_suggestion(&s);
+        assert!(t.contains("nothing has been changed") && t.contains("[app] git - why") && t.contains("(nothing)") && t.contains("step limit"), "{t}");
+        let fix = |item: &str, action: &str| FixProposal { item: item.into(), action: action.into(), manager: Some("scoop".into()), url: Some("https://x.example/a.exe".into()), silent_args: Some("/S".into()), steps: Some("do X".into()), reason: "r".into() };
+        let d = crate::agent::DiagnoseResult { fixes: vec![fix("A", "use_manager"), fix("B", "direct_url"), fix("C", "manual")], unaddressed: vec!["D".into()], summary: String::new(), steps: 2, truncated: false };
+        let t = render_diagnosis(&d);
+        assert!(t.contains("A: install with scoop") && t.contains("B: download https://x.example/a.exe (check the link yourself first), silent switches /S") && t.contains("C: do X") && t.contains("No proposal for: D"), "{t}");
     }
 
     #[test]

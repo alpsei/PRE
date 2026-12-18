@@ -52,6 +52,7 @@ flowchart TB
     PLATFORM["platform/ · linux_scan · linux_storage<br/>S8"]
     SAFEGUARD["safety_guard.rs<br/>S8 yol koruması"]
     CMDLINE["cmdline.rs<br/>S8 scan · backup · restore"]
+    AGENT["agent/ yerel asistan<br/>S9 · 6 araç · yalnız öneri"]
   end
 
   subgraph BOOT["boot_guard/ (dual-boot koruması)"]
@@ -159,6 +160,11 @@ flowchart TB
   CMDLINE --> PLATFORM
   CMDLINE --> BACKUP
   CMDLINE --> PIPELINE
+  CMDLINE --> AGENT
+  AGENT --> SAFEGUARD
+  AGENT --> PLATFORM
+  UI_STEP1 --> AGENT
+  UI_STEP4 --> AGENT
   RESTORE --> PKGSRC
   PKGSRC --> X_WINGET
   REGISTRY --> X_WINREG

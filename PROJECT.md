@@ -12,6 +12,7 @@ A four-step wizard: Scan and select, Safety check, Build the bundle, Restore (`w
 
 ## Main Rust modules (`src-tauri/src/`)
 - `backup.rs` build plan, stage bundle (blobs, boot snapshot, answer files), verify, atomic commit
+- `agent/` local assistant: `config` (settings file), `endpoint` (loopback rule), `http` (plain HTTP/1.1 over TcpStream), `llm` (OpenAI chat + tool calls, `LlmClient` trait), `tools` (six read-only tools), `runner` (6-step loop); UI in `src/agent.ts`
 - `platform/` OS split (`Platform` trait; `windows.rs`, `linux.rs` chosen by cfg); `linux_scan.rs` package and settings scan parsers; `linux_storage.rs` mounts and free space
 - `safety_guard.rs` refuses boot, mount and kernel paths (after `..` and symlinks); `cmdline.rs` `PRE scan|backup|restore`
 - `pkgsource.rs` install fallback chain (winget, scoop, chocolatey, direct download), source tags, id/URL validation, manual list

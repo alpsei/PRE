@@ -1,5 +1,11 @@
 # Decisions (short index; full text in docs/memory-bank/decisionLog.md)
 
+## 2026-12-20 Local lightweight agent (ADL-0017)
+- Decision: OpenAI-compatible client (`agent/`) behind a trait, over a hand-written plain-HTTP client (no new crate); loopback only unless `allow_remote`; six read-only whitelisted tools; every path through `safety_guard`.
+- Decision: the model only proposes. Step 1 applies ticked entries on click; step 4 lists fixes as advice. Loop capped at 6 model calls; broken tool JSON is fed back as an error.
+- Why: help choosing backups and explaining failed installs without giving a small model any power over the machine.
+- Not verified: a real model, `https://` servers (unsupported by design), a Linux build.
+
 ## 2026-12-19 Linux compatibility (ADL-0016)
 - Decision: `platform/` trait with cfg-selected Windows and Linux bindings; parsers (apt, pacman, flatpak, snap, /proc/mounts, df) are portable and tested with mock output.
 - Decision: `safety_guard` refuses fstab, /boot (incl. efi), grub defaults, crypttab, /sys, /proc, /dev after `..` and symlink resolution; used on restore targets and backup sources, the boot guard is exempt.

@@ -6,14 +6,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AgentConfig,
   AgentInfo,
   AutoRestoreRequest,
   BackupPlan,
   BackupProgress,
   BackupRequest,
   BackupResult,
+  BackupSuggestion,
   BootGuardPreview,
+  ConnectionTest,
   DetectedBackups,
+  DiagnoseResult,
   DirectoryNode,
   DriveInfo,
   InstalledApp,
@@ -21,6 +25,7 @@ import type {
   MigrationPreview,
   PipelineReport,
   PreviewApp,
+  RestoreIssues,
   RiskThresholds,
   TargetKind,
   TelemetryEvent,
@@ -65,3 +70,10 @@ export const startAutoRestore = (request: AutoRestoreRequest) => call<PipelineRe
 export const controlItem = (label: string, action: "skip" | "retry") => call<void>("control_item", { label, action });
 export const readRescueScript = (path: string) => call<string>("read_rescue_script", { path });
 export const onRestoreTelemetry = (handler: (e: TelemetryEvent) => void) => on<TelemetryEvent>("restore-telemetry", handler);
+
+// Local assistant: settings, and the two tasks that only ever return proposals.
+export const getAgentConfig = () => call<AgentConfig>("get_agent_config");
+export const saveAgentConfig = (input: AgentConfig) => call<AgentConfig>("save_agent_config", { input });
+export const testAgentConnection = (input: AgentConfig) => call<ConnectionTest>("test_agent_connection", { input });
+export const agentSuggestBackup = () => call<BackupSuggestion>("agent_suggest_backup");
+export const agentDiagnose = (issues: RestoreIssues) => call<DiagnoseResult>("agent_diagnose", { issues });

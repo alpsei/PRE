@@ -1,6 +1,7 @@
 // Step 4: restore. Opens by itself when PRE was started with --auto-restore. Track A (offline) and
 // Track B (online) run side by side and stream telemetry; Track B items can be skipped or retried.
 import { button, el, formatBytes, formatEta, formatRate, toggle } from "./dom";
+import { createDiagnoseBox, issuesFromReport } from "./agent";
 import { manualList } from "./manual";
 import { cancelJob, controlItem, detectBackups, onRestoreTelemetry, readRescueScript, startAutoRestore } from "./ipc";
 import { state, STEP } from "./state";
@@ -409,6 +410,7 @@ export function createStep4(ctx: Ctx): Step {
     for (const w of r.warnings) box.append(el("p", "hint small", w));
     outcome.replaceChildren(box);
     if (r.manual?.length) outcome.append(manualList(r));
+    if (failed.length || r.manual?.length) outcome.append(createDiagnoseBox(() => issuesFromReport(r)));
     ctx.markDone(STEP.restore);
   }
 

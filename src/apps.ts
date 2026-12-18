@@ -64,6 +64,25 @@ function packageOf(app: InstalledApp): AppSelection["package"] {
   return pm && app.package_id ? { pm, id: app.package_id } : null;
 }
 
+/** Selects and deselects scanned apps by name (a suggestion the person approved). Unknown names are reported back. */
+export function applySelection(include: string[], exclude: string[]): { selected: number; deselected: number; missing: string[] } {
+  const found = (name: string) => entries.find((e) => e.app.name.toLowerCase() === name.trim().toLowerCase());
+  const out = { selected: 0, deselected: 0, missing: [] as string[] };
+  for (const [names, on] of [[include, true], [exclude, false]] as const) {
+    for (const name of names) {
+      const e = found(name);
+      if (!e) out.missing.push(name);
+      else if (e.selected !== on) {
+        e.selected = on;
+        on ? out.selected++ : out.deselected++;
+      }
+    }
+  }
+  render();
+  onChange();
+  return out;
+}
+
 /** What the migration preview needs to know about every scanned app. */
 export const previewInput = (): PreviewApp[] =>
   entries.map((e) => ({ name: e.app.name, winget_id: e.app.winget_id, profile_templates: e.app.profile_paths.map((p) => p.template) }));

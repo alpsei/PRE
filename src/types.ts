@@ -360,3 +360,59 @@ export interface PipelineReport {
   manual: ManualItem[];
   warnings: string[];
 }
+
+// ---- Local assistant (ADL-0017) ----
+
+export interface AgentConfig {
+  base_url: string;
+  model: string;
+  /** Always masked when it comes from the backend; send it back unchanged to keep the saved key. */
+  api_key: string | null;
+  timeout_secs: number;
+  allow_remote: boolean;
+}
+
+export interface ConnectionTest {
+  ok: boolean;
+  message: string;
+  models: string[];
+  model_found: boolean | null;
+}
+
+export interface Pick {
+  kind: "app" | "folder";
+  name: string;
+  reason: string;
+}
+
+export interface BackupSuggestion {
+  include: Pick[];
+  exclude: Pick[];
+  summary: string;
+  steps: number;
+  truncated: boolean;
+}
+
+export interface FixProposal {
+  item: string;
+  action: "use_manager" | "portable" | "direct_url" | "manual";
+  manager: string | null;
+  url: string | null;
+  silent_args: string | null;
+  steps: string | null;
+  reason: string;
+}
+
+export interface DiagnoseResult {
+  fixes: FixProposal[];
+  unaddressed: string[];
+  summary: string;
+  steps: number;
+  truncated: boolean;
+}
+
+/** What the restore reports as failed, as the assistant reads it. */
+export interface RestoreIssues {
+  failures: { area: string; label: string; detail: string }[];
+  manual: ManualItem[];
+}

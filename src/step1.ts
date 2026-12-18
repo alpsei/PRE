@@ -1,10 +1,11 @@
 // Step 1: choose the target system, the apps and the folders to keep.
-import { applyPreview, mountApps, previewInput, selectedApps } from "./apps";
+import { type ApplyReport, createAssistantSettings, createSuggestBox } from "./agent";
+import { applyPreview, applySelection, mountApps, previewInput, selectedApps } from "./apps";
 import { button, debounce, el } from "./dom";
 import { previewMigration } from "./ipc";
 import { notify, state, STEP } from "./state";
-import { mountStorage, selectedPaths } from "./storage";
-import type { TargetKind } from "./types";
+import { mountStorage, selectedPaths, setFolderSelected } from "./storage";
+import type { Pick, TargetKind } from "./types";
 import type { Ctx, Step } from "./wizard";
 
 const TARGETS: { id: TargetKind; label: string; hint: string }[] = [
@@ -55,7 +56,7 @@ export function createStep1(ctx: Ctx): Step {
     el("p", "hint", "The badge says whether the same app exists on the system you restore onto."),
   );
   const appsBody = el("div");
-  appsBox.append(appsBody);
+  appsBox.append(createSuggestBox(applySuggestion), appsBody);
 
   // Folders
   const foldersBox = el("section", "section");
@@ -100,6 +101,33 @@ export function createStep1(ctx: Ctx): Step {
   });
   changed();
 
-  page.append(head, targetBox, appsBox, foldersBox, actions);
+  const assistantBox = el("section", "section");
+  assistantBox.append(createAssistantSettings());
+
+  page.append(head, targetBox, appsBox, foldersBox, assistantBox, actions);
   return { title: "Scan and select", sub: "Apps, settings, folders", page };
+}
+
+/** Applies the entries of an approved suggestion to the app list and the folder tree. */
+export async function applySuggestion(include: Pick[], exclude: Pick[]): Promise<ApplyReport> {
+  const names = (picks: Pick[]) => picks.filter((p) => p.kind === "app").map((p) => p.name);
+  const apps = applySelection(names(include), names(exclude));
+  const notes: string[] = [];
+  if (apps.selected || apps.deselected) notes.push(`Apps: ${apps.selected} selected, ${apps.deselected} unselected. `);
+  if (apps.missing.length) notes.push(`Not in your scan, skipped: ${apps.missing.join(", ")}. `);
+  const unreadable: string[] = [];
+  const covered: string[] = [];
+  let folders = 0;
+  for (const [picks, on] of [[include, true], [exclude, false]] as const) {
+    for (const p of picks.filter((p) => p.kind === "folder")) {
+      const r = await setFolderSelected(p.name, on);
+      if (r === "unreadable") unreadable.push(p.name);
+      else if (r === "covered") covered.push(p.name);
+      else folders++;
+    }
+  }
+  if (folders) notes.push(`Folders: ${folders} updated. `);
+  if (covered.length) notes.push(`Left as they are, because they lie inside a selected folder: ${covered.join(", ")}. `);
+  if (unreadable.length) notes.push(`Could not be read, skipped: ${unreadable.join(", ")}. `);
+  return { notes: notes.length ? notes : ["Nothing needed to change."] };
 }

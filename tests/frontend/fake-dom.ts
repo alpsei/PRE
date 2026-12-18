@@ -13,6 +13,7 @@ export class FakeEl {
   placeholder = "";
   title = "";
   hidden = false;
+  style: Record<string, string> = {};
   disabled = false;
   tag: string;
   constructor(tag: string) {

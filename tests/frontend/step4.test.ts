@@ -48,4 +48,31 @@ describe("step 4 report", () => {
     const { calls } = await runRestore(report([]));
     assert.equal(calls.at(-1)!.args.install_scoop, false);
   });
+
+  it("offers to analyze failures, and sends the assistant only the failed items", async () => {
+    const { page } = await runRestore(report([{ name: "Obscure Tool", hint: "", reason: "no source" }]));
+    const stub = (globalThis as unknown as { __stub: { diagnosis: unknown; calls: { cmd: string; args: { failures: { area: string; label: string }[]; manual: unknown[] } }[] } }).__stub;
+    stub.diagnosis = {
+      fixes: [{ item: "Obscure Tool (Choco obscure-tool)", action: "manual", manager: null, url: null, silent_args: null, steps: "Download it from the vendor", reason: "not packaged" }],
+      unaddressed: [],
+      summary: "",
+      steps: 2,
+      truncated: false,
+    };
+    const ask = page.find((e) => e.tag === "button" && e.textContent === "Analyze failures")!;
+    assert.ok(ask, "the button is on the report");
+    ask.click();
+    await flush();
+    const sent = stub.calls.find((c) => c.cmd === "agent_diagnose")!.args;
+    assert.deepEqual(sent.failures.map((f) => [f.area, f.label]), [["packages", "Obscure Tool (Choco obscure-tool)"]]);
+    assert.equal(sent.manual.length, 1);
+    assert.match(page.textContent, /Download it from the vendor/);
+    assert.match(page.textContent, /Nothing was installed or changed/);
+  });
+
+  it("has no analysis button when nothing failed", async () => {
+    const clean = { ...report([]), packages: [{ label: "Git", status: "done", detail: "", attempts: 1 }] } as PipelineReport;
+    const { page } = await runRestore(clean);
+    assert.equal(page.find((e) => e.tag === "button" && e.textContent === "Analyze failures"), undefined);
+  });
 });

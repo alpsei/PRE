@@ -184,6 +184,42 @@ function setSelected(n: TreeNode, on: boolean) {
   render();
 }
 
+function findNode(path: string): TreeNode | undefined {
+  const walk = (list: TreeNode[]): TreeNode | undefined => {
+    for (const n of list) {
+      if (norm(n.path) === norm(path)) return n;
+      const hit = n.children && walk(n.children);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  return walk(Object.values(roots).flat());
+}
+
+/** What happened to a folder a suggestion named. */
+export type FolderResult = "selected" | "deselected" | "covered" | "unreadable";
+
+/** Selects or deselects one folder by path (a suggestion the person approved). A folder that is not in
+ * the tree is added like a typed-in one; one that lies inside a selected folder cannot be split off. */
+export async function setFolderSelected(path: string, on: boolean): Promise<FolderResult> {
+  let n = findNode(path);
+  if (!n) {
+    if (!on) return "deselected";
+    n = newNode(path, path, null, 0);
+    roots.custom.push(n);
+    await load(n);
+    if (n.error) {
+      roots.custom = roots.custom.filter((r) => r !== n);
+      render();
+      return "unreadable";
+    }
+  }
+  if (!on && !selected.has(norm(path)) && isCovered(path)) return "covered";
+  setSelected(n, on);
+  onChange();
+  return on ? "selected" : "deselected";
+}
+
 async function addCustom(input: HTMLInputElement) {
   const path = input.value.trim();
   if (!path) return;

@@ -399,7 +399,37 @@ const commands: Record<string, Handler> = {
     (a.action === "skip" ? skipped : retried).add(String(a.label));
   },
   read_rescue_script: () => SCRIPT,
+  get_agent_config: () => agentConfig,
+  save_agent_config: (a) => (agentConfig = { ...(a.input as typeof agentConfig), api_key: (a.input as typeof agentConfig).api_key ? "••••••••" : null }),
+  test_agent_connection: async () => {
+    await sleep(400);
+    return { ok: true, message: "Connected. 2 model(s) available; choose one.", models: ["qwen2.5:7b", "llama3.1:8b"], model_found: null };
+  },
+  agent_suggest_backup: async () => {
+    await sleep(1200);
+    return {
+      include: [
+        { kind: "app", name: APPS[0].name, reason: "Its settings are worth keeping." },
+        { kind: "folder", name: String.raw`C:\Users\you\Documents`, reason: "Your own documents." },
+      ],
+      exclude: [{ kind: "folder", name: String.raw`C:\Users\you\Downloads\node_modules`, reason: "Can be downloaded again." }],
+      summary: "Keep your settings and documents; skip caches.",
+      steps: 4,
+      truncated: false,
+    };
+  },
+  agent_diagnose: async () => {
+    await sleep(1200);
+    return {
+      fixes: [{ item: "Obscure Tool", action: "use_manager", manager: "scoop", url: null, silent_args: null, steps: null, reason: "winget has no package; Scoop's extras bucket may." }],
+      unaddressed: [],
+      summary: "One fix proposed.",
+      steps: 3,
+      truncated: false,
+    };
+  },
 };
+let agentConfig = { base_url: "http://127.0.0.1:11434/v1", model: "", api_key: null as string | null, timeout_secs: 60, allow_remote: false };
 
 export async function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   const handler = commands[cmd];

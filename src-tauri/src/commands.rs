@@ -8,6 +8,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
+use crate::agent::config::{self as agent_config, AgentConfig, AgentConfigInput};
+use crate::agent::tools::RestoreIssues;
+use crate::agent::{self, BackupSuggestion, ConnectionTest, DiagnoseResult};
 use crate::cli::{self, CliArgs};
 use crate::migrate::packages::PackageMap;
 use crate::models::{
@@ -207,6 +210,40 @@ pub async fn start_restore(
 #[tauri::command]
 pub fn cancel_job(state: State<'_, JobState>) {
     state.cancel.store(true, Ordering::SeqCst);
+}
+
+// ---- Local agent (ADL-0017): settings and the two proposal tasks ------------------------------------
+
+/// The saved settings, with the API key masked.
+#[tauri::command]
+pub async fn get_agent_config() -> Result<AgentConfig, String> {
+    run_blocking(|| agent_config::load().map(|c| c.masked())).await
+}
+
+#[tauri::command]
+pub async fn save_agent_config(input: AgentConfigInput) -> Result<AgentConfig, String> {
+    run_blocking(move || {
+        let cfg = input.apply(&agent_config::load().unwrap_or_default());
+        agent_config::save(&cfg)?;
+        Ok(cfg.masked())
+    })
+    .await
+}
+
+/// Tests the values in the form (saved or not): asks the server for its model list.
+#[tauri::command]
+pub async fn test_agent_connection(input: AgentConfigInput) -> Result<ConnectionTest, String> {
+    run_blocking(move || Ok(agent::test_connection(&input.apply(&agent_config::load().unwrap_or_default())))).await
+}
+
+#[tauri::command]
+pub async fn agent_suggest_backup(state: State<'_, JobState>) -> Result<BackupSuggestion, String> {
+    run_job(&state, |cancel| agent::suggest_backup(&agent_config::load()?, cancel)).await
+}
+
+#[tauri::command]
+pub async fn agent_diagnose(state: State<'_, JobState>, issues: RestoreIssues) -> Result<DiagnoseResult, String> {
+    run_job(&state, move |cancel| agent::diagnose(&agent_config::load()?, issues, cancel)).await
 }
 
 // ---- Wizard previews (read-only) ---------------------------------------------------------------------

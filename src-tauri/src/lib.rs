@@ -1,3 +1,4 @@
+mod agent;
 mod analyzer;
 mod backup;
 mod boot_guard;
@@ -69,6 +70,11 @@ pub fn run() {
             commands::start_auto_restore,
             commands::control_item,
             commands::read_rescue_script,
+            commands::get_agent_config,
+            commands::save_agent_config,
+            commands::test_agent_connection,
+            commands::agent_suggest_backup,
+            commands::agent_diagnose,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

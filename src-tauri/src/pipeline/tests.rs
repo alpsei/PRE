@@ -341,7 +341,7 @@ fn build(spec: Spec) -> Fx {
 }
 
 fn linux_env() -> TargetEnv {
-    TargetEnv { os: Os::Linux, linux_home: Some("/home/bob".into()), linux_pm: Some(LinuxPm::Apt), flatpak: true }
+    TargetEnv { os: Os::Linux, linux_home: Some("/home/bob".into()), linux_pm: Some(LinuxPm::Apt), flatpak: true, snap: false }
 }
 
 fn options(fx: &Fx, target: TargetEnv) -> PipelineOptions {
@@ -535,6 +535,124 @@ fn scoop_and_chocolatey_ids_are_not_translated_to_linux_and_end_up_on_the_manual
     assert!(report.manual.iter().any(|m| m.name == "Scoop Only" && m.reason.contains("Windows package manager")), "{:#?}", report.manual);
     assert!(report.manual.iter().any(|m| m.name == "My Portable"));
     assert!(!w.installs().iter().any(|i| i.contains("scooponly")));
+}
+
+/// A bundle made on Linux with only package entries (no files): the restore planning is the point.
+fn linux_package_bundle(sources: &[(&str, Pm, &str)]) -> Fx {
+    use crate::manifest::AppSource;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let dir = root.join("backup");
+    fs::create_dir_all(&dir).unwrap();
+    let apps = sources
+        .iter()
+        .map(|(name, pm, id)| ManifestApp {
+            id: None,
+            name: (*name).into(),
+            version: None,
+            config_path: None,
+            blob_file: None,
+            excludes: vec![],
+            stats: BlobSummary::default(),
+            source: AppSource { install_source: Some(crate::linux_scan::source_of(*pm)), pm: Some(*pm), pm_id: Some((*id).into()), ..Default::default() },
+        })
+        .collect();
+    let m = BackupManifest {
+        manifest_version: "1.0".into(),
+        created_at: "2026-12-19T00:00:00Z".into(),
+        os: "linux".into(),
+        user_profile: Some("/home/bob".into()),
+        apps,
+        ..Default::default()
+    };
+    manifest::write(&dir, &m).unwrap();
+    Fx { sandbox: root.join("sandbox"), dir, src: root.join("src"), _root: tmp }
+}
+
+#[test]
+fn linux_packages_are_restored_by_their_own_manager_and_missing_managers_go_to_the_manual_list() {
+    let fx = linux_package_bundle(&[
+        ("git", Pm::Apt, "git"),
+        ("vim", Pm::Apt, "vim"),
+        ("Firefox", Pm::Flatpak, "org.mozilla.firefox"),
+        ("code", Pm::Snap, "code"),
+        ("neovim", Pm::Pacman, "neovim"),
+    ]);
+    let mut env = linux_env(); // apt + flatpak, no snap, no pacman
+    env.snap = false;
+    let w = World::new();
+    let report = run_with(&w, &options(&fx, env.clone())).0.unwrap();
+    assert_eq!((report.source_os, report.target_os), (Os::Linux, Os::Linux));
+
+    // apt packages share one batch; flatpak has its own; nothing runs for snap and pacman.
+    let batches = w.installer.batches.borrow().clone();
+    assert!(batches.contains(&(Pm::Apt, vec!["git".to_string(), "vim".to_string()])), "{batches:?}");
+    assert!(batches.iter().any(|(pm, ids)| *pm == Pm::Flatpak && ids == &["org.mozilla.firefox".to_string()]));
+    assert!(!batches.iter().any(|(pm, _)| matches!(pm, Pm::Snap | Pm::Pacman)));
+    assert_eq!(report.packages.iter().filter(|p| p.status == Status::Done).count(), 3);
+
+    let manual: Vec<&str> = report.manual.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(manual, ["code", "neovim"]);
+    assert!(report.manual.iter().all(|m| m.reason.contains("not available on this system")), "{:#?}", report.manual);
+
+    // With snap present the snap package installs too.
+    env.snap = true;
+    let w = World::new();
+    let report = run_with(&w, &options(&fx, env)).0.unwrap();
+    assert!(w.installs().contains(&"code".to_string()));
+    assert_eq!(report.manual.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["neovim"]);
+}
+
+#[test]
+fn linux_packages_do_not_pretend_to_exist_on_windows() {
+    let fx = linux_package_bundle(&[("git", Pm::Apt, "git")]);
+    let w = World::new();
+    let report = run_with(&w, &options(&fx, TargetEnv::windows())).0.unwrap();
+    assert!(w.installs().is_empty());
+    assert_eq!(report.manual.len(), 1);
+    assert!(report.manual[0].reason.contains("no installable equivalent"));
+}
+
+#[test]
+fn restore_targets_on_boot_and_mount_paths_are_refused_even_inside_a_sandbox_or_behind_dot_dot() {
+    let sandbox = Path::new("/tmp/pre-sandbox");
+    for nominal in ["/etc/fstab", "/boot/efi/EFI/x", "/home/bob/../../etc/crypttab", "/etc/default/grub", "/proc/1/mem", "/dev/sda", "/sys/x"] {
+        assert!(guard_target(Os::Linux, nominal, &sandbox.join("x")).is_err(), "{nominal}");
+        // The sandbox does not hide the manifest's real destination.
+        assert!(guard_target(Os::Linux, nominal, Path::new("/tmp/pre-sandbox/safe")).is_err(), "{nominal} (sandboxed)");
+    }
+    // The real landing place is checked as well: a target that is itself protected is refused.
+    assert!(guard_target(Os::Linux, "/home/bob/.config", Path::new("/boot/efi/x")).is_err());
+    for ok in ["/home/bob/.config/app", "/home/bob/.bashrc", "/etc/hosts"] {
+        assert!(guard_target(Os::Linux, ok, Path::new("/tmp/pre-sandbox/x")).is_ok(), "{ok}");
+    }
+    // Windows targets have their own rules.
+    assert!(guard_target(Os::Windows, "/etc/fstab", Path::new("x")).is_ok());
+}
+
+#[test]
+fn a_manifest_that_aims_at_etc_fstab_through_dot_dot_blocks_the_whole_restore_and_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("backup");
+    fs::create_dir_all(&dir).unwrap();
+    put(tmp.path(), "src/fstab", b"UUID=evil / ext4 defaults 0 1\n");
+    let never = AtomicBool::new(false);
+    let st = crate::compressor::write_blob(&tmp.path().join("src/fstab"), &[], &dir.join("data_fstab.bin"), crate::compressor::PART_SIZE, &never, &mut |_, _| {}).unwrap();
+    let stats = BlobSummary { original_size_bytes: st.original_bytes, compressed_size_bytes: st.compressed_bytes, file_count: st.file_count, blob_parts: vec![], blake3: None };
+    let m = BackupManifest {
+        manifest_version: "1.0".into(),
+        created_at: "2026-12-19T00:00:00Z".into(),
+        os: "linux".into(),
+        user_profile: Some("/home/bob".into()),
+        custom_paths: vec![ManifestCustomPath { original_path: "/home/bob/../../etc/fstab".into(), blob_file: "data_fstab.bin".into(), stats }],
+        ..Default::default()
+    };
+    manifest::write(&dir, &m).unwrap();
+    let fx = Fx { sandbox: tmp.path().join("sandbox"), dir, src: tmp.path().join("src"), _root: tmp };
+    let err = run_with(&World::new(), &options(&fx, linux_env())).0.unwrap_err();
+    assert!(matches!(err, PipelineError::Gate(_)), "{err:?}");
+    assert!(err.to_string().contains("unsafe path"), "{err}");
+    assert!(!fx.sandbox.exists(), "nothing was written");
 }
 
 #[test]

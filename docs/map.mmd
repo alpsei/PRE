@@ -49,6 +49,9 @@ flowchart TB
     REGISTRY["registry.rs<br/>S5 ~S6"]
     HOST["host.rs<br/>S5"]
     PKGSRC["pkgsource.rs<br/>S7 fallback zinciri"]
+    PLATFORM["platform/ · linux_scan · linux_storage<br/>S8"]
+    SAFEGUARD["safety_guard.rs<br/>S8 yol koruması"]
+    CMDLINE["cmdline.rs<br/>S8 scan · backup · restore"]
   end
 
   subgraph BOOT["boot_guard/ (dual-boot koruması)"]
@@ -151,6 +154,11 @@ flowchart TB
   PIPELINE --> RESTORE
   PIPELINE --> HOST
   PIPELINE --> PKGSRC
+  PIPELINE --> SAFEGUARD
+  BACKUP --> SAFEGUARD
+  CMDLINE --> PLATFORM
+  CMDLINE --> BACKUP
+  CMDLINE --> PIPELINE
   RESTORE --> PKGSRC
   PKGSRC --> X_WINGET
   REGISTRY --> X_WINREG

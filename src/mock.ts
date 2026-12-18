@@ -57,6 +57,7 @@ const app = (name: string, winget: string | null, publisher: string, templates: 
   install_source: winget ? "winget" : "manual",
   scoop_id: null,
   choco_id: null,
+  package_id: null,
   profile_paths: templates.map((template) => ({ template, resolved: template.replace("%APPDATA%", "C:\\Users\\you\\AppData\\Roaming"), exists: true, excludes: ["Cache", "logs"] })),
 });
 

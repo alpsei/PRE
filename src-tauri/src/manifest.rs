@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::migrate::packages::Pm;
 use crate::models::SkippedFile;
 use crate::pkgsource::{Direct, InstallSource, InstallSpec};
 
@@ -106,6 +107,11 @@ pub struct AppSource {
     /// Silent switches for `direct_url`, e.g. `/S` or `/VERYSILENT /NORESTART`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silent_args: Option<String>,
+    /// Linux: the package manager that owns the app and the id it installs by (ADL-0016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pm: Option<Pm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pm_id: Option<String>,
     /// A portable app: this folder is packed in the bundle (as a custom path) and nothing is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portable_path: Option<String>,
@@ -120,6 +126,11 @@ impl ManifestApp {
             choco: self.source.choco_id.clone(),
             direct: self.source.direct_url.clone().map(|url| Direct { url, silent_args: self.source.silent_args.clone() }),
         }
+    }
+
+    /// The Linux package this entry reinstalls, when it has one.
+    pub fn native_package(&self) -> Option<(Pm, &str)> {
+        Some((self.source.pm?, self.source.pm_id.as_deref()?))
     }
 
     pub fn is_portable(&self) -> bool {

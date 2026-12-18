@@ -234,7 +234,8 @@ pub(crate) fn target_env(os: Os, user: Option<&str>) -> Result<TargetEnv, String
     let home = host::home_from_passwd(&passwd, user)?;
     let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let flatpak = restore::hidden_command("flatpak").arg("--version").output().is_ok_and(|o| o.status.success());
-    Ok(TargetEnv { os, linux_home: Some(home), linux_pm: host::detect_linux_pm(&os_release), flatpak })
+    let snap = restore::hidden_command("snap").arg("--version").output().is_ok_and(|o| o.status.success());
+    Ok(TargetEnv { os, linux_home: Some(home), linux_pm: host::detect_linux_pm(&os_release), flatpak, snap })
 }
 
 /// The operating system this build runs on.

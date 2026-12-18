@@ -12,6 +12,8 @@ A four-step wizard: Scan and select, Safety check, Build the bundle, Restore (`w
 
 ## Main Rust modules (`src-tauri/src/`)
 - `backup.rs` build plan, stage bundle (blobs, boot snapshot, answer files), verify, atomic commit
+- `platform/` OS split (`Platform` trait; `windows.rs`, `linux.rs` chosen by cfg); `linux_scan.rs` package and settings scan parsers; `linux_storage.rs` mounts and free space
+- `safety_guard.rs` refuses boot, mount and kernel paths (after `..` and symlinks); `cmdline.rs` `PRE scan|backup|restore`
 - `pkgsource.rs` install fallback chain (winget, scoop, chocolatey, direct download), source tags, id/URL validation, manual list
 - `restore.rs` GUI restore (verify, winget, extract); `Installer` trait
 - `pipeline.rs` headless restore: blake3 gate -> plan -> Track A (files, registry, boot guard) -> Track B (3 s network poller, installs, VS Code extensions)

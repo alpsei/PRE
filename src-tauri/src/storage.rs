@@ -222,7 +222,7 @@ pub fn list_drives() -> Vec<DriveInfo> {
 
 #[cfg(not(windows))]
 pub fn list_drives() -> Vec<DriveInfo> {
-    Vec::new()
+    crate::linux_storage::list_drives()
 }
 
 #[cfg(windows)]

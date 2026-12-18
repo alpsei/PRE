@@ -37,6 +37,8 @@ pub enum Pm {
     /// Windows only; used by the fallback chain (ADL-0015), never in `packages_map.json`.
     Scoop,
     Choco,
+    /// Linux Snap packages (scanned and restored on Linux; never in `packages_map.json`).
+    Snap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,7 +104,7 @@ impl PackageRecord {
             Pm::Dnf => self.dnf.as_deref(),
             Pm::Pacman => self.pacman.as_deref(),
             Pm::Flatpak => self.flatpak.as_deref(),
-            Pm::Scoop | Pm::Choco => None,
+            Pm::Scoop | Pm::Choco | Pm::Snap => None,
         }
     }
 
@@ -221,7 +223,7 @@ pub fn summarize(mappings: &[Mapping]) -> Summary {
 
 // ---- Validation ---------------------------------------------------------------
 
-fn id_ok(pm: Pm, id: &str) -> bool {
+pub(crate) fn id_ok(pm: Pm, id: &str) -> bool {
     let chars = |ok: fn(char) -> bool| !id.is_empty() && id.len() <= 128 && id.chars().all(ok);
     match pm {
         Pm::Winget => chars(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '_' | '-')) && !id.starts_with('-'),
@@ -231,6 +233,7 @@ fn id_ok(pm: Pm, id: &str) -> bool {
         Pm::Flatpak => chars(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) && id.contains('.') && !id.starts_with('-'),
         Pm::Scoop => crate::pkgsource::is_valid_scoop_id(id),
         Pm::Choco => crate::pkgsource::is_valid_choco_id(id),
+        Pm::Snap => chars(|c| c.is_ascii_alphanumeric() || matches!(c, '-')) && !id.starts_with('-'),
     }
 }
 

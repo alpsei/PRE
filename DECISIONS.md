@@ -1,5 +1,12 @@
 # Decisions (short index; full text in docs/memory-bank/decisionLog.md)
 
+## 2026-12-19 Linux compatibility (ADL-0016)
+- Decision: `platform/` trait with cfg-selected Windows and Linux bindings; parsers (apt, pacman, flatpak, snap, /proc/mounts, df) are portable and tested with mock output.
+- Decision: `safety_guard` refuses fstab, /boot (incl. efi), grub defaults, crypttab, /sys, /proc, /dev after `..` and symlink resolution; used on restore targets and backup sources, the boot guard is exempt.
+- Decision: Linux packages restore through their own manager; a missing manager sends the app to the manual list. New `scan` / `backup` / `restore` commands.
+- Why: Linux could only restore; now it can scan, back up and refuse dangerous paths.
+- Not verified: a native Linux build and all real host commands.
+
 ## 2026-12-18 Install fallback chain (ADL-0015)
 - Decision: winget -> scoop -> chocolatey -> recorded direct download; first success wins, every attempt is reported; NotFound is never retried.
 - Decision: new optional manifest fields (`install_source`, `scoop_id`, `choco_id`, `direct_url`, `silent_args`, `portable_path`); manifest stays 2.0 and old ones read unchanged.

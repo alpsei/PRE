@@ -23,6 +23,11 @@ pub enum InstallSource {
     Choco,
     /// A recorded installer download (`direct_url`) is the only automatic way.
     Direct,
+    /// Linux package managers (ADL-0016).
+    Apt,
+    Pacman,
+    Flatpak,
+    Snap,
     /// Its folder travels inside the zstd bundle; nothing is installed.
     Portable,
     /// Nothing automatic is known: it is listed for the person to install by hand.

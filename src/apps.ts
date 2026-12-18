@@ -21,6 +21,10 @@ const SOURCE_TAG: Record<InstallSource, { text: string; tone: "ok" | "caution" |
   scoop: { text: "scoop", tone: "ok", hint: "Not on winget; reinstalled with Scoop" },
   choco: { text: "choco", tone: "ok", hint: "Not on winget; reinstalled with Chocolatey when it is installed" },
   direct: { text: "direct", tone: "caution", hint: "Reinstalled from the installer link you gave" },
+  apt: { text: "apt", tone: "ok", hint: "Reinstalled with apt" },
+  pacman: { text: "pacman", tone: "ok", hint: "Reinstalled with pacman" },
+  flatpak: { text: "flatpak", tone: "ok", hint: "Reinstalled with Flatpak" },
+  snap: { text: "snap", tone: "ok", hint: "Reinstalled with Snap" },
   portable: { text: "portable", tone: "ok", hint: "Its folder is packed in the backup; nothing to install" },
   manual: { text: "manual", tone: "caution", hint: "No automatic source is known: it will be on the manual install list" },
 };
@@ -49,7 +53,16 @@ export const selectedApps = (): AppSelection[] =>
       direct_url: !e.portable && hasDirect(e) ? e.directUrl.trim() : null,
       silent_args: !e.portable && hasDirect(e) && e.silentArgs.trim() ? e.silentArgs.trim() : null,
       portable_path: e.portable ? e.app.install_location : null,
+      package: packageOf(e.app),
     }));
+
+const NATIVE = ["apt", "pacman", "flatpak", "snap"] as const;
+
+/** A Linux package goes back to the backend with the manager and id it was scanned with. */
+function packageOf(app: InstalledApp): AppSelection["package"] {
+  const pm = NATIVE.find((n) => n === app.install_source);
+  return pm && app.package_id ? { pm, id: app.package_id } : null;
+}
 
 /** What the migration preview needs to know about every scanned app. */
 export const previewInput = (): PreviewApp[] =>
@@ -211,6 +224,8 @@ function row(entry: AppEntry): HTMLElement {
   if (meta) main.append(el("div", "row-sub", meta));
   if (app.install_source === "manual" && !entry.portable && !hasDirect(entry)) {
     main.append(el("div", "row-sub", "No package manager is known for it; it lands on the manual install list unless you add a source below."));
+  } else if (packageOf(app)) {
+    main.append(el("div", "row-sub", `Reinstalled with ${app.install_source}: ${app.package_id}. If this system lacks ${app.install_source}, it is listed for manual install.`));
   } else if (app.install_source === "scoop" || app.install_source === "choco") {
     main.append(el("div", "row-sub", `Not on winget; ${app.install_source === "scoop" ? "Scoop" : "Chocolatey"}: ${app.scoop_id ?? app.choco_id}`));
   } else if (app.profile_paths.length === 0) {

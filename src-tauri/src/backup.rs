@@ -107,7 +107,8 @@ pub fn build_plan(req: &BackupRequest) -> BackupPlan {
     let mut reinstall_only = Vec::new();
 
     for app in &req.apps {
-        let rule = appdata_map::find_rule(&app.name);
+        // A Linux package has no Windows profile rules (they would not resolve here anyway).
+        let rule = if app.package.is_some() { None } else { appdata_map::find_rule(&app.name) };
         let winget_id = rule.map(|r| r.winget_id.to_string());
         let app_source = fallback_source(app, winget_id.as_deref(), &mut sources, &mut notes);
         let mut has_source = false;
@@ -138,6 +139,11 @@ pub fn build_plan(req: &BackupRequest) -> BackupPlan {
 
     for raw in &req.custom_paths {
         let path = Path::new(raw);
+        // Boot, mount and kernel paths are never read into a backup (and could not be restored).
+        if let Err(v) = crate::safety_guard::check(path) {
+            problems.push(format!("Selected folder is protected: {v}"));
+            continue;
+        }
         if !path.exists() {
             problems.push(format!("Selected folder not found: {raw}"));
             continue;
@@ -630,6 +636,17 @@ fn drop_nested_sources(sources: &mut Vec<PlannedSource>, reinstall_only: &mut Ve
 /// direct download, or a portable folder. A portable folder is packed as a custom path, so it
 /// travels in the zstd bundle like any other folder; the manifest entry only remembers where it lives.
 fn fallback_source(app: &AppSelection, winget_id: Option<&str>, sources: &mut Vec<PlannedSource>, notes: &mut Vec<String>) -> AppSource {
+    if let Some(pkg) = &app.package {
+        if crate::migrate::packages::id_ok(pkg.pm, &pkg.id) {
+            return AppSource {
+                install_source: Some(crate::linux_scan::source_of(pkg.pm)),
+                pm: Some(pkg.pm),
+                pm_id: Some(pkg.id.clone()),
+                ..AppSource::default()
+            };
+        }
+        notes.push(format!("{}: {:?} is not a valid package id, it will be listed for manual install", app.name, pkg.id));
+    }
     let (_, alt) = pkgsource::resolve(winget_id, &app.name);
     let mut out = AppSource { scoop_id: alt.scoop, choco_id: alt.choco, ..AppSource::default() };
     if let Some(url) = app.direct_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
@@ -641,6 +658,10 @@ fn fallback_source(app: &AppSelection, winget_id: Option<&str>, sources: &mut Ve
     }
     if let Some(raw) = app.portable_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         let path = Path::new(raw);
+        if let Err(v) = crate::safety_guard::check(path) {
+            notes.push(format!("{}: portable folder refused: {v}", app.name));
+            return out;
+        }
         if path.is_dir() && path.parent().is_some() {
             sources.push(PlannedSource {
                 kind: SourceKind::Custom,
@@ -792,6 +813,35 @@ mod tests {
         let gone = AppSelection { name: "Gone".into(), portable_path: Some(dir.path().join("nope").to_string_lossy().into_owned()), ..Default::default() };
         assert_eq!(fallback_source(&gone, None, &mut sources, &mut notes).install_source, Some(InstallSource::Manual));
         assert!(notes.iter().any(|n| n.contains("portable folder")));
+    }
+
+    #[test]
+    fn protected_system_paths_are_refused_as_backup_sources() {
+        let plan = build_plan(&BackupRequest {
+            target_root: "?:\\".into(),
+            custom_paths: vec!["/boot/efi".into(), "/etc/fstab".into(), "/home/bob/../../etc/default/grub".into(), "/proc".into(), "/home/bob/.config".into()],
+            ..Default::default()
+        });
+        let protected: Vec<&String> = plan.problems.iter().filter(|p| p.contains("is protected")).collect();
+        assert_eq!(protected.len(), 4, "{:#?}", plan.problems);
+        assert!(!plan.problems.iter().any(|p| p.contains("/home/bob/.config") && p.contains("protected")));
+        // A portable folder on a protected path is refused too, and the app falls back to its normal chain.
+        let (mut sources, mut notes) = (Vec::new(), Vec::new());
+        let app = AppSelection { name: "Evil".into(), portable_path: Some("/boot/efi".into()), ..Default::default() };
+        let s = fallback_source(&app, None, &mut sources, &mut notes);
+        assert!(sources.is_empty() && s.portable_path.is_none());
+        assert!(notes.iter().any(|n| n.contains("portable folder refused")));
+    }
+
+    #[test]
+    fn linux_packages_are_recorded_with_their_manager_and_skip_windows_rules() {
+        let (mut sources, mut notes) = (Vec::new(), Vec::new());
+        let git = AppSelection { name: "git".into(), package: Some(crate::models::PackageRef { pm: crate::migrate::packages::Pm::Apt, id: "git".into() }), ..Default::default() };
+        let s = fallback_source(&git, None, &mut sources, &mut notes);
+        assert_eq!((s.install_source, s.pm, s.pm_id.as_deref()), (Some(InstallSource::Apt), Some(crate::migrate::packages::Pm::Apt), Some("git")));
+        let bad = AppSelection { name: "x".into(), package: Some(crate::models::PackageRef { pm: crate::migrate::packages::Pm::Snap, id: "--classic".into() }), ..Default::default() };
+        assert_eq!(fallback_source(&bad, None, &mut sources, &mut notes).pm, None);
+        assert!(notes.iter().any(|n| n.contains("not a valid package id")));
     }
 
     #[test]

@@ -15,6 +15,9 @@ pub struct AgentInfo {
 pub enum RegistryHive {
     Hklm,
     Hkcu,
+    /// Not a Windows app: a Linux package (no registry key).
+    #[allow(dead_code)]
+    None,
 }
 
 /// A config/profile location for an app, from the AppData rule dictionary.
@@ -46,6 +49,8 @@ pub struct InstalledApp {
     pub install_source: crate::pkgsource::InstallSource,
     pub scoop_id: Option<String>,
     pub choco_id: Option<String>,
+    /// Linux: the id the owning package manager installs it by (`install_source` says which one).
+    pub package_id: Option<String>,
     pub profile_paths: Vec<ProfilePath>,
 }
 
@@ -128,6 +133,15 @@ pub struct AppSelection {
     /// Pack this folder in the bundle and restore it as a portable app instead of installing.
     #[serde(default)]
     pub portable_path: Option<String>,
+    /// Linux: the package manager and id the app was scanned with.
+    #[serde(default)]
+    pub package: Option<PackageRef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PackageRef {
+    pub pm: crate::migrate::packages::Pm,
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

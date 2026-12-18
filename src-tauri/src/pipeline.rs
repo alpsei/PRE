@@ -132,11 +132,13 @@ pub struct TargetEnv {
     pub linux_pm: Option<LinuxPm>,
     /// Flatpak is installed, so it can serve as a fallback.
     pub flatpak: bool,
+    /// Snap is installed.
+    pub snap: bool,
 }
 
 impl TargetEnv {
     pub fn windows() -> Self {
-        TargetEnv { os: Os::Windows, linux_home: None, linux_pm: None, flatpak: false }
+        TargetEnv { os: Os::Windows, linux_home: None, linux_pm: None, flatpak: false, snap: false }
     }
 }
 
@@ -678,6 +680,17 @@ fn resolve_item(
     }
 }
 
+/// The safety guard for a restore target: the path the manifest names and the place it really lands
+/// (sandbox included), both with `..` and symlinks resolved. Windows targets have their own rules
+/// (`restore::validate_target`).
+fn guard_target(os: Os, nominal: &str, target: &Path) -> Result<(), String> {
+    if os != Os::Linux {
+        return Ok(());
+    }
+    crate::safety_guard::check(Path::new(nominal)).map_err(|v| v.to_string())?;
+    crate::safety_guard::check(target).map_err(|v| v.to_string())
+}
+
 fn entry_filter(job: &FileJob) -> impl Fn(&str) -> Result<(), String> + '_ {
     move |rel: &str| match &job.filter {
         Some(spec) => paths::entry_allowed(job.from, spec.user_data, &spec.only, rel),
@@ -723,6 +736,11 @@ fn plan_files(
             Ok(Resolved::Skip(reason)) => plan.skipped.push(skipped_item(&label, reason)),
             Ok(Resolved::Write { nominal, filter, note }) => {
                 let target = place(sandbox, &nominal, env.os);
+                // Never write onto the boot, mount or kernel paths, whatever the manifest says (ADL-0016).
+                if let Err(e) = guard_target(env.os, &nominal, &target) {
+                    problems.push(format!("{label}: {e}"));
+                    continue;
+                }
                 let (home, ssh_dir) = match (env.os, env.linux_home.as_deref()) {
                     (Os::Linux, Some(h)) => {
                         let ssh = format!("{}/.ssh", h.trim_end_matches('/'));
@@ -1011,7 +1029,14 @@ fn plan_packages(m: &BackupManifest, from: Os, opts: &PipelineOptions, warnings:
     let (mut jobs, mut skipped): (Vec<PkgJob>, Vec<Outcome>) = (Vec::new(), Vec::new());
     // One entry per id, however many profile paths the app had.
     let mut apps: Vec<(String, Vec<String>, InstallSpec)> = Vec::new();
+    let mut natives: Vec<(String, Pm, String)> = Vec::new();
     for app in &m.apps {
+        if let Some((pm, id)) = app.native_package() {
+            if !natives.iter().any(|(_, p, i)| *p == pm && i == id) {
+                natives.push((app.name.clone(), pm, id.to_string()));
+            }
+            continue;
+        }
         if app.is_portable() {
             let label = format!("{} (portable)", app.name);
             if !skipped.iter().any(|o| o.label == label) {
@@ -1043,6 +1068,7 @@ fn plan_packages(m: &BackupManifest, from: Os, opts: &PipelineOptions, warnings:
             None => apps.push((key, vec![app.name.clone()], spec)),
         }
     }
+    plan_native_packages(natives, from, &opts.target, &mut jobs, &mut skipped);
     if apps.is_empty() {
         return (jobs, skipped);
     }
@@ -1100,6 +1126,35 @@ fn plan_packages(m: &BackupManifest, from: Os, opts: &PipelineOptions, warnings:
         }
     }
     (jobs, skipped)
+}
+
+/// Is this package manager usable on the machine being restored onto?
+fn manager_available(env: &TargetEnv, pm: Pm) -> bool {
+    match pm {
+        Pm::Apt => env.linux_pm == Some(LinuxPm::Apt),
+        Pm::Dnf => env.linux_pm == Some(LinuxPm::Dnf),
+        Pm::Pacman => env.linux_pm == Some(LinuxPm::Pacman),
+        Pm::Flatpak => env.flatpak,
+        Pm::Snap => env.snap,
+        Pm::Winget | Pm::Scoop | Pm::Choco => false,
+    }
+}
+
+/// Linux packages (apt, pacman, flatpak, snap) come back through their own manager. A manager the
+/// new system does not have, or a Windows target, sends the app to the manual list: never dropped.
+fn plan_native_packages(natives: Vec<(String, Pm, String)>, from: Os, env: &TargetEnv, jobs: &mut Vec<PkgJob>, skipped: &mut Vec<Outcome>) {
+    for (name, pm, id) in natives {
+        let label = pkg_label(&name, pm, &id);
+        if from != Os::Linux || env.os != Os::Linux {
+            skipped.push(skipped_outcome(label, "a Linux package has no installable equivalent on this system; install it manually".into()));
+        } else if !manager_available(env, pm) {
+            skipped.push(skipped_outcome(label, format!("{pm:?} is not available on this system; install {name} manually or install {pm:?} first")));
+        } else if !crate::migrate::packages::id_ok(pm, &id) {
+            skipped.push(skipped_outcome(label, "not a valid package id".into()));
+        } else if !jobs.iter().any(|j| j.pm == pm && j.id == id) {
+            jobs.push(PkgJob { name, pm, id, vscode: false, spec: None });
+        }
+    }
 }
 
 struct ExtensionPlan {

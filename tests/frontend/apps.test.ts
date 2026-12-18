@@ -15,6 +15,7 @@ const app = (name: string, source: InstallSource, extra: Partial<InstalledApp> =
   install_source: source,
   scoop_id: source === "scoop" ? "extras/tool" : null,
   choco_id: source === "choco" ? "tool" : null,
+  package_id: null,
   profile_paths: [],
   ...extra,
 });
@@ -86,7 +87,7 @@ describe("step 1 choices reach the backend payload", () => {
   });
 
   it("sends no extras by default", () => {
-    assert.deepEqual(selection("Mystery"), { name: "Mystery", version: "1.0", direct_url: null, silent_args: null, portable_path: null });
+    assert.deepEqual(selection("Mystery"), { name: "Mystery", version: "1.0", direct_url: null, silent_args: null, portable_path: null, package: null });
     assert.equal(selection("Wing").portable_path, null);
   });
 
@@ -113,6 +114,7 @@ describe("step 1 choices reach the backend payload", () => {
       direct_url: "https://dl.example.com/setup.exe",
       silent_args: "/VERYSILENT /NORESTART",
       portable_path: null,
+      package: null,
     });
   });
 
@@ -127,5 +129,37 @@ describe("step 1 choices reach the backend payload", () => {
   it("an unselected app is not in the payload at all", () => {
     check("Mystery").click();
     assert.deepEqual(apps.selectedApps().map((a) => a.name), ["Wing"]);
+  });
+});
+
+describe("Linux packages in step 1", () => {
+  beforeEach(async () => {
+    await mount([
+      app("git", "apt", { package_id: "git", hive: "NONE", registry_key: "git" }),
+      app("neovim", "pacman", { package_id: "neovim", hive: "NONE" }),
+      app("Firefox", "flatpak", { package_id: "org.mozilla.firefox", hive: "NONE" }),
+      app("code", "snap", { package_id: "code", hive: "NONE" }),
+    ]);
+    for (const n of ["git", "neovim", "Firefox", "code"]) check(n).click();
+  });
+
+  it("tags every package with its manager and offers no windows-only controls", () => {
+    assert.deepEqual(["git", "neovim", "Firefox", "code"].map(tagOf), ["apt", "pacman", "flatpak", "snap"]);
+    for (const n of ["git", "Firefox"]) assert.equal(urlInput(n), undefined, n);
+  });
+
+  it("sends the manager and package id so the restore can use the right one", () => {
+    const pkg = (n: string) => selection(n).package;
+    assert.deepEqual(pkg("git"), { pm: "apt", id: "git" });
+    assert.deepEqual(pkg("neovim"), { pm: "pacman", id: "neovim" });
+    assert.deepEqual(pkg("Firefox"), { pm: "flatpak", id: "org.mozilla.firefox" });
+    assert.deepEqual(pkg("code"), { pm: "snap", id: "code" });
+    assert.equal(selection("git").portable_path, null);
+  });
+
+  it("windows apps carry no package reference", async () => {
+    await mount([app("Wing", "winget")]);
+    check("Wing").click();
+    assert.equal(selection("Wing").package, null);
   });
 });

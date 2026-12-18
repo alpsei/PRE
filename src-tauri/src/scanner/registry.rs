@@ -28,6 +28,7 @@ pub fn scan_uninstall_keys() -> Result<Vec<InstalledApp>, String> {
         let root = RegKey::predef(match hive {
             RegistryHive::Hklm => HKEY_LOCAL_MACHINE,
             RegistryHive::Hkcu => HKEY_CURRENT_USER,
+            RegistryHive::None => continue, // a Linux package: not in SOURCES
         });
         let Ok(uninstall) = root.open_subkey_with_flags(UNINSTALL_PATH, KEY_READ | view) else {
             continue;
@@ -72,6 +73,7 @@ fn read_entry(key: &RegKey, hive: RegistryHive, registry_key: String) -> Option<
         install_source,
         scoop_id: alt.scoop,
         choco_id: alt.choco,
+        package_id: None,
         profile_paths: rule
             .map(|r| r.paths.iter().map(|p| p.to_profile_path()).collect())
             .unwrap_or_default(),

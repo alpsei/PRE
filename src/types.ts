@@ -7,7 +7,7 @@ export interface AgentInfo {
   arch: string;
 }
 
-export type RegistryHive = "HKLM" | "HKCU";
+export type RegistryHive = "HKLM" | "HKCU" | "NONE";
 
 export interface ProfilePath {
   template: string;
@@ -29,11 +29,13 @@ export interface InstalledApp {
   install_source: InstallSource;
   scoop_id: string | null;
   choco_id: string | null;
+  /** Linux: the id the owning package manager installs it by. */
+  package_id: string | null;
   profile_paths: ProfilePath[];
 }
 
 /** `manual` = nothing automatic is known; `direct` = only a recorded installer download. */
-export type InstallSource = "winget" | "scoop" | "choco" | "direct" | "portable" | "manual";
+export type InstallSource = "winget" | "scoop" | "choco" | "direct" | "apt" | "pacman" | "flatpak" | "snap" | "portable" | "manual";
 
 export interface DirectoryNode {
   path: string;
@@ -90,6 +92,8 @@ export interface AppSelection {
   silent_args?: string | null;
   /** Pack this folder into the bundle and restore it as a portable app. */
   portable_path?: string | null;
+  /** Linux: the package manager and id the app was scanned with. */
+  package?: { pm: "apt" | "pacman" | "flatpak" | "snap"; id: string } | null;
 }
 
 /** Which zero-touch install files to write. Disk selection is never part of them. */

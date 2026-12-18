@@ -2,18 +2,23 @@ mod analyzer;
 mod backup;
 mod boot_guard;
 mod cli;
+mod cmdline;
 mod commands;
 mod compressor;
 mod host;
+mod linux_scan;
+mod linux_storage;
 mod manifest;
 mod migrate;
 mod models;
 mod pipeline;
+mod platform;
 mod pkgsource;
 mod preview;
 mod recovery;
 mod registry;
 mod restore;
+mod safety_guard;
 mod scanner;
 mod storage;
 mod unattend;
@@ -22,6 +27,14 @@ mod unattend;
 pub fn run() {
     // `--auto-restore`: on Windows the window opens on the restore step (unless `--headless`); on Linux
     // it runs headless (the root service has no desktop) unless `--window`.
+    match cmdline::parse(std::env::args_os().skip(1)) {
+        Ok(Some(cmd)) => std::process::exit(cmdline::run(cmd)),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("PRE: {e}\n{}", cmdline::USAGE);
+            std::process::exit(cli::EXIT_USAGE);
+        }
+    }
     let launch = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Some(args)) if cli::wants_window(&args, cli::this_os()) => Some(args),
         Ok(Some(args)) => std::process::exit(cli::run(args)),

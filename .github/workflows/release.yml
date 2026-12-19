@@ -1,0 +1,66 @@
+name: release
+
+# Push a tag like v0.3.0-beta.1 to build Windows and Linux bundles and publish a GitHub Release.
+# A tag with a "-" in it (beta, rc, ...) is published as a pre-release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            # MSI cannot carry a pre-release version like 0.3.0-beta.1 (WiX needs a numeric one), so NSIS only.
+            bundles: nsis
+          - os: ubuntu-22.04
+            bundles: deb,rpm,appimage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl wget file patchelf \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Post-Format Agent ${{ github.ref_name }}"
+          releaseBody: "Test build. Not code-signed (Windows SmartScreen will warn). The Linux build has not been run on real hardware yet."
+          releaseDraft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          projectPath: .
+          tauriScript: npx tauri
+          args: --bundles ${{ matrix.bundles }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Publish the release once both builds are attached
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" == *-* ]]; then flag=--prerelease; else flag=--latest; fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false $flag

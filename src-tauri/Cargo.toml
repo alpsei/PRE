@@ -1,6 +1,6 @@
 [package]
 name = "post-format-agent"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 description = "Post-format backup & recovery agent for Windows"
 authors = ["Alper Serin"]
 edition = "2024"

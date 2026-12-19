@@ -16,10 +16,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            # (RPM is left out too: its version field rejects the "-" of a pre-release such as 0.3.0-beta.1.)
             # MSI cannot carry a pre-release version like 0.3.0-beta.1 (WiX needs a numeric one), so NSIS only.
             bundles: nsis
           - os: ubuntu-22.04
-            bundles: deb,rpm,appimage
+            bundles: deb,appimage
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

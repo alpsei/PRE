@@ -54,7 +54,7 @@ fn message_json(m: &Msg) -> Value {
         Msg::System(t) => json!({"role": "system", "content": t}),
         Msg::User(t) => json!({"role": "user", "content": t}),
         Msg::Assistant { content, tool_calls } => {
-            let mut v = json!({"role": "assistant", "content": content});
+            let mut v = json!({"role": "assistant", "content": content.as_deref().unwrap_or("")}); // never null: Ollama answers HTTP 400 to it
             if !tool_calls.is_empty() {
                 v["tool_calls"] = tool_calls
                     .iter()
@@ -261,6 +261,7 @@ mod tests {
         };
         let b = request_body("qwen", &req);
         assert_eq!((b["model"].as_str(), b["stream"].as_bool(), b["tool_choice"].as_str()), (Some("qwen"), Some(false), Some("auto")));
+        assert_eq!(b["messages"][2]["content"], "", "a tool-call-only assistant message sends an empty string, not null");
         assert_eq!(b["messages"][2]["tool_calls"][0]["function"]["name"], "scan_summary");
         assert_eq!(b["messages"][2]["tool_calls"][0]["type"], "function");
         assert_eq!((b["messages"][3]["role"].as_str(), b["messages"][3]["tool_call_id"].as_str()), (Some("tool"), Some("c1")));

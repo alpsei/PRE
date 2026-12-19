@@ -464,6 +464,17 @@ impl<'a> Toolbox<'a> {
         let include = take("include", &[])?;
         let exclude = take("exclude", &include)?;
         let summary = clip(opt_str(a, "summary", 4000)?.unwrap_or_default().trim(), 600);
+        if include.is_empty() && exclude.is_empty() {
+            // Not a proposal: say why every entry fell out so the model can retry with the exact names.
+            let why = rejected
+                .iter()
+                .take(12)
+                .map(|r| format!("{}: {}", clip(r["item"].as_str().unwrap_or("?"), 80), clip(r["error"].as_str().unwrap_or("rejected"), 160)))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let why = if why.is_empty() { "both lists were empty".to_string() } else { why };
+            return Err(format!("nothing was recorded: no entry in include or exclude was valid ({why}). Use the exact app names and folder paths from scan_summary, then call propose_backup_plan again."));
+        }
         let counts = json!({"include": include.len(), "exclude": exclude.len()});
         *self.backup.borrow_mut() = Some(BackupProposal { include, exclude, summary });
         Ok(json!({"recorded": counts, "rejected": rejected, "note": "Nothing was changed. The person decides whether to apply this."}))
@@ -743,10 +754,10 @@ mod tests {
         // propose_backup_plan: both lists are checked; nothing protected is recorded.
         let picks: Vec<Value> = bad.iter().map(|p| json!({"kind": "folder", "name": p, "reason": "x"})).collect();
         let r = run(&tb, "propose_backup_plan", &json!({"include": picks, "exclude": picks}).to_string());
-        assert_eq!(r["recorded"], json!({"include": 0, "exclude": 0}));
-        assert_eq!(r["rejected"].as_array().unwrap().len(), bad.len() * 2);
-        let p = tb.backup_proposal().unwrap();
-        assert!(p.include.is_empty() && p.exclude.is_empty());
+        // Every entry fell out: that is an error naming why, not a recorded empty plan.
+        let e = r["error"].as_str().unwrap();
+        assert!(e.contains("nothing was recorded") && e.contains("is protected"), "{r}");
+        assert!(tb.backup_proposal().is_none());
     }
 
     #[test]
@@ -803,9 +814,16 @@ mod tests {
         let p = tb.backup_proposal().unwrap();
         assert_eq!(p.include.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["git", "/home/bob/Documents"], "the scanned spelling wins");
         assert_eq!((p.exclude[0].name.as_str(), p.summary.as_str()), ("/home/bob/project/node_modules", "keep what is yours"));
-        // A second call replaces the first.
-        run(&tb, "propose_backup_plan", r#"{"include": [], "exclude": []}"#);
-        assert!(tb.backup_proposal().unwrap().include.is_empty());
+        // A second valid call replaces the first.
+        run(&tb, "propose_backup_plan", r#"{"include": [{"kind": "app", "name": "git", "reason": "x"}], "exclude": []}"#);
+        assert_eq!(tb.backup_proposal().unwrap().include.len(), 1);
+        // A call where nothing is valid is refused, names what fell out, and keeps the earlier plan.
+        let r = run(&tb, "propose_backup_plan", r#"{"include": [{"kind": "app", "name": "Notion", "reason": "x"}, {"kind": "folder", "name": "/etc/fstab", "reason": "x"}], "exclude": []}"#);
+        let e = r["error"].as_str().unwrap();
+        assert!(e.contains("Notion: no scanned app has this name") && e.contains("/etc/fstab") && e.contains("scan_summary"), "{r}");
+        assert_eq!(tb.backup_proposal().unwrap().include.len(), 1);
+        let r = run(&tb, "propose_backup_plan", r#"{"include": [], "exclude": []}"#);
+        assert!(r["error"].as_str().unwrap().contains("both lists were empty"), "{r}");
         // Missing lists are an error, not a silent empty plan.
         assert!(run(&tb, "propose_backup_plan", r#"{"include": []}"#)["error"].as_str().unwrap().contains("exclude"));
     }

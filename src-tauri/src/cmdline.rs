@@ -15,8 +15,8 @@ use crate::models::{AppSelection, BackupRequest, InstalledApp, PackageRef};
 use crate::pkgsource::InstallSource;
 
 pub const USAGE: &str = "usage: PRE scan [--json]
-       PRE agent suggest-backup [--json]
-       PRE agent diagnose --report <saved output of PRE restore> [--json]\n       PRE backup --target <mount point or drive> [--all | --app <name>...] [--config] [--path <folder>...] [--dry-run]\n       PRE restore [--bundle <dir>] [--target-user <name>] [--dry-run] [--install-scoop]";
+       PRE agent suggest-backup [--json] [--verbose]
+       PRE agent diagnose --report <saved output of PRE restore> [--json] [--verbose]\n       PRE backup --target <mount point or drive> [--all | --app <name>...] [--config] [--path <folder>...] [--dry-run]\n       PRE restore [--bundle <dir>] [--target-user <name>] [--dry-run] [--install-scoop]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -29,8 +29,8 @@ pub enum Command {
 /// The local model's two jobs (ADL-0017). Both only print proposals; nothing is changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentCmd {
-    SuggestBackup { json: bool },
-    Diagnose { report: PathBuf, json: bool },
+    SuggestBackup { json: bool, verbose: bool },
+    Diagnose { report: PathBuf, json: bool, verbose: bool },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -80,18 +80,19 @@ fn parse_agent(rest: &[String]) -> Result<AgentCmd, String> {
     let Some((sub, flags)) = rest.split_first() else {
         return Err("agent needs a task: suggest-backup or diagnose".into());
     };
-    let (mut json, mut report) = (false, None::<PathBuf>);
+    let (mut json, mut verbose, mut report) = (false, false, None::<PathBuf>);
     let mut it = flags.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" if !json => json = true,
+            "--verbose" if !verbose => verbose = true,
             "--report" if sub == "diagnose" && report.is_none() => report = Some(PathBuf::from(value(a, &mut it)?)),
             other => return Err(format!("agent {sub}: unexpected argument {other:?}")),
         }
     }
     match sub.as_str() {
-        "suggest-backup" => Ok(AgentCmd::SuggestBackup { json }),
-        "diagnose" => Ok(AgentCmd::Diagnose { report: report.ok_or("agent diagnose needs --report <file>")?, json }),
+        "suggest-backup" => Ok(AgentCmd::SuggestBackup { json, verbose }),
+        "diagnose" => Ok(AgentCmd::Diagnose { report: report.ok_or("agent diagnose needs --report <file>")?, json, verbose }),
         other => Err(format!("unknown agent task {other:?}; use suggest-backup or diagnose")),
     }
 }
@@ -277,11 +278,19 @@ fn run_agent(cmd: AgentCmd) -> i32 {
         }
     };
     let cancel = AtomicBool::new(false);
+    // The step trace goes to stderr so `--json` output on stdout stays machine-readable.
+    let trace_to = |verbose: bool| {
+        move |line: &str| {
+            if verbose {
+                eprintln!("PRE agent: {line}");
+            }
+        }
+    };
     let (json, result) = match cmd {
-        AgentCmd::SuggestBackup { json } => (json, crate::agent::suggest_backup(&cfg, &cancel).map(|s| (render_suggestion(&s), serde_json::to_string_pretty(&s)))),
-        AgentCmd::Diagnose { report, json } => {
+        AgentCmd::SuggestBackup { json, verbose } => (json, crate::agent::suggest_backup_traced(&cfg, &cancel, &trace_to(verbose)).map(|s| (render_suggestion(&s), serde_json::to_string_pretty(&s)))),
+        AgentCmd::Diagnose { report, json, verbose } => {
             let issues = std::fs::read_to_string(&report).map_err(|e| format!("cannot read {}: {e}", report.display())).and_then(|t| crate::agent::issues_from_report(&t));
-            (json, issues.and_then(|i| crate::agent::diagnose(&cfg, i, &cancel)).map(|d| (render_diagnosis(&d), serde_json::to_string_pretty(&d))))
+            (json, issues.and_then(|i| crate::agent::diagnose_traced(&cfg, i, &cancel, &trace_to(verbose))).map(|d| (render_diagnosis(&d), serde_json::to_string_pretty(&d))))
         }
     };
     match result {
@@ -365,9 +374,11 @@ mod tests {
 
     #[test]
     fn the_agent_commands_parse() {
-        assert_eq!(cmd(&["agent", "suggest-backup"]), Command::Agent(AgentCmd::SuggestBackup { json: false }));
-        assert_eq!(cmd(&["agent", "suggest-backup", "--json"]), Command::Agent(AgentCmd::SuggestBackup { json: true }));
-        assert_eq!(cmd(&["agent", "diagnose", "--report", "r.txt", "--json"]), Command::Agent(AgentCmd::Diagnose { report: PathBuf::from("r.txt"), json: true }));
+        assert_eq!(cmd(&["agent", "suggest-backup"]), Command::Agent(AgentCmd::SuggestBackup { json: false, verbose: false }));
+        assert_eq!(cmd(&["agent", "suggest-backup", "--json"]), Command::Agent(AgentCmd::SuggestBackup { json: true, verbose: false }));
+        assert_eq!(cmd(&["agent", "suggest-backup", "--verbose", "--json"]), Command::Agent(AgentCmd::SuggestBackup { json: true, verbose: true }));
+        assert_eq!(cmd(&["agent", "diagnose", "--report", "r.txt", "--json"]), Command::Agent(AgentCmd::Diagnose { report: PathBuf::from("r.txt"), json: true, verbose: false }));
+        assert_eq!(cmd(&["agent", "diagnose", "--verbose", "--report", "r.txt"]), Command::Agent(AgentCmd::Diagnose { report: PathBuf::from("r.txt"), json: false, verbose: true }));
         for (v, why) in [
             (&["agent"][..], "needs a task"),
             (&["agent", "chat"], "unknown agent task"),

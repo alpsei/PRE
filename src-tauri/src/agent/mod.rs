@@ -83,11 +83,20 @@ pub fn test_connection(cfg: &AgentConfig) -> ConnectionTest {
 }
 
 pub fn suggest_backup(cfg: &AgentConfig, cancel: &AtomicBool) -> Result<BackupSuggestion, String> {
-    runner::suggest_backup(&OpenAiClient::new(cfg)? as &dyn LlmClient, &SystemHost, cancel)
+    suggest_backup_traced(cfg, cancel, &|_| {})
+}
+
+/// Like [`suggest_backup`], with one line per step handed to `trace` (the CLI's `--verbose`).
+pub fn suggest_backup_traced(cfg: &AgentConfig, cancel: &AtomicBool, trace: runner::Trace) -> Result<BackupSuggestion, String> {
+    runner::suggest_backup_traced(&OpenAiClient::new(cfg)? as &dyn LlmClient, &SystemHost, cancel, trace)
 }
 
 pub fn diagnose(cfg: &AgentConfig, issues: RestoreIssues, cancel: &AtomicBool) -> Result<DiagnoseResult, String> {
-    runner::diagnose(&OpenAiClient::new(cfg)? as &dyn LlmClient, &SystemHost, issues, cancel)
+    diagnose_traced(cfg, issues, cancel, &|_| {})
+}
+
+pub fn diagnose_traced(cfg: &AgentConfig, issues: RestoreIssues, cancel: &AtomicBool, trace: runner::Trace) -> Result<DiagnoseResult, String> {
+    runner::diagnose_traced(&OpenAiClient::new(cfg)? as &dyn LlmClient, &SystemHost, issues, cancel, trace)
 }
 
 // ---- Reading a saved restore report -----------------------------------------------------------
